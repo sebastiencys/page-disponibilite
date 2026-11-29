@@ -756,10 +756,12 @@ function makeEventFromRaw(
   explicitEndDate?: Date,
   idSuffix?: string
 ): CalendarEvent {
+  const isCancelled = raw.status === 'CANCELLED';
   const isFree =
     raw.transp === 'TRANSPARENT' ||
-    raw.status === 'CANCELLED' ||
-    raw.msBusyStatus === 'FREE';
+    isCancelled ||
+    raw.msBusyStatus === 'FREE' ||
+    raw.msBusyStatus === 'WORKINGELSEWHERE';
 
   const id = idSuffix ? `${raw.uid}__${idSuffix}` : raw.uid;
 
@@ -775,6 +777,8 @@ function makeEventFromRaw(
       allDayStartDate: ymdToString(startInfo.ymd),
       allDayEndDate: ymdToString(endYmd),
       isBusy: !isFree,
+      ...(isCancelled ? { isCancelled: true } : {}),
+      ...(raw.msBusyStatus ? { msBusyStatus: raw.msBusyStatus } : {}),
     };
   }
 
@@ -785,6 +789,8 @@ function makeEventFromRaw(
     start: startInfo.date.toISOString(),
     end: endDate.toISOString(),
     isBusy: !isFree,
+    ...(isCancelled ? { isCancelled: true } : {}),
+    ...(raw.msBusyStatus ? { msBusyStatus: raw.msBusyStatus } : {}),
   };
 }
 
@@ -861,13 +867,16 @@ export function parseIcsEvents(
 
   const rawEvents: RawVEvent[] = [];
   let inEvent = false;
+  let subComponentDepth = 0;
   let cur: RawVEvent | null = null;
   let curDurationStr = '';
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (trimmed === 'BEGIN:VEVENT') {
+    const upperTrimmed = trimmed.toUpperCase();
+    if (upperTrimmed === 'BEGIN:VEVENT') {
       inEvent = true;
+      subComponentDepth = 0;
       cur = {
         uid: `event-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         title: 'Événement',
@@ -883,7 +892,7 @@ export function parseIcsEvents(
       continue;
     }
 
-    if (trimmed === 'END:VEVENT') {
+    if (upperTrimmed === 'END:VEVENT' && subComponentDepth === 0) {
       inEvent = false;
       if (cur && cur.dtstart) {
         if (cur.dtend) {
@@ -904,6 +913,18 @@ export function parseIcsEvents(
 
     if (!inEvent || !cur) continue;
 
+    if (upperTrimmed.startsWith('BEGIN:')) {
+      subComponentDepth++;
+      continue;
+    }
+    if (upperTrimmed.startsWith('END:')) {
+      if (subComponentDepth > 0) {
+        subComponentDepth--;
+      }
+      continue;
+    }
+    if (subComponentDepth > 0) continue;
+
     const colonIdx = trimmed.indexOf(':');
     if (colonIdx === -1) continue;
 
@@ -916,7 +937,11 @@ export function parseIcsEvents(
         cur.uid = value.trim();
         break;
       case 'SUMMARY':
-        cur.title = value.replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\n/g, ' ');
+        cur.title = value
+          .replace(/\\n/gi, ' ')
+          .replace(/\\,/g, ',')
+          .replace(/\\;/g, ';')
+          .replace(/\\\\/g, '\\');
         break;
       case 'DTSTART': {
         const tzid = extractParam(keyPart, 'TZID');

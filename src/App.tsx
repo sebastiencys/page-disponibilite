@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Lock } from 'lucide-react';
 import { Header } from './components/Header.tsx';
 import { SignatureStudio } from './components/SignatureStudio.tsx';
@@ -19,11 +19,14 @@ import {
   DEFAULT_PROFILE,
   formatTimeShort,
   normalizeAppLang,
+  normalizeProfileMode,
   type AppLang,
   type AvailabilityResult,
+  type ProfileMode,
   type ScheduleConfig,
   type UserProfile,
   type AnonymizedSlot,
+  type AvailableSlot,
   type CalendarSummaryItem,
 } from './lib/availability.ts';
 import type { SyncedCalendarInfo } from './server/calendarSync.ts';
@@ -60,6 +63,16 @@ export default function App() {
       return normalizeAppLang(browserLang, 'fr');
     }
     return 'fr';
+  });
+
+  const [urlModeOverride] = useState<ProfileMode | undefined>(() => {
+    if (typeof window !== 'undefined') {
+      const explicitMode = new URLSearchParams(window.location.search).get('mode');
+      if (explicitMode) {
+        return normalizeProfileMode(explicitMode);
+      }
+    }
+    return undefined;
   });
 
   // Sync active tab and public language into URL query string without reloading
@@ -144,8 +157,10 @@ export default function App() {
   const [envCalendars, setEnvCalendars] = useState<SyncedCalendarInfo[]>([]);
   const [calendarsSummary, setCalendarsSummary] = useState<CalendarSummaryItem[]>([]);
   const [upcomingSlots, setUpcomingSlots] = useState<AnonymizedSlot[]>([]);
+  const [upcomingAvailableSlots, setUpcomingAvailableSlots] = useState<AvailableSlot[] | undefined>(undefined);
   const [now, setNow] = useState(new Date());
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [timezone, setTimezone] = useState<string>(DEFAULT_SCHEDULE.timezone || 'Europe/Paris');
 
   // Current computed availability (initialized with client calculation, refreshed via server status)
@@ -201,13 +216,27 @@ export default function App() {
     checkStudioAuth();
   }, [checkStudioAuth]);
 
+  const fallbackStateRef = useRef({
+    schedule,
+    timezone,
+    mode: profile?.mode ?? 'person',
+  });
+  useEffect(() => {
+    fallbackStateRef.current = {
+      schedule,
+      timezone,
+      mode: profile?.mode ?? 'person',
+    };
+  }, [schedule, timezone, profile?.mode]);
+
   // Fetch live status from server (which evaluates schedule.json + private CALENDAR_ICS_URL + process.env.TIMEZONE)
   const fetchServerStatus = useCallback(
     async (forceRefresh = false, langOverride?: AppLang, tokenOverride?: string) => {
       const activeLang = langOverride ?? publicLang;
       const effectiveToken = tokenOverride ?? studioToken;
       try {
-        const query = `lang=${activeLang}${forceRefresh ? '&refresh=1' : ''}`;
+        const modeParam = urlModeOverride ? `&mode=${urlModeOverride}` : '';
+        const query = `lang=${activeLang}${modeParam}${forceRefresh ? '&refresh=1' : ''}`;
         const endpoint = `/api/status?${query}`;
         const res = await fetch(endpoint, {
           headers: effectiveToken ? { Authorization: `Bearer ${effectiveToken}` } : {},
@@ -226,6 +255,9 @@ export default function App() {
           if (data.upcomingSlots) {
             setUpcomingSlots(data.upcomingSlots);
           }
+          if (Array.isArray(data.upcomingAvailableSlots)) {
+            setUpcomingAvailableSlots(data.upcomingAvailableSlots);
+          }
           if (data.hasEnvCalendar !== undefined) {
             setHasEnvCalendar(data.hasEnvCalendar);
           }
@@ -239,23 +271,36 @@ export default function App() {
             setTimezone(data.timezone);
           }
           setLastSyncedAt(new Date());
+          setSyncError(null);
+        } else {
+          setSyncError(
+            activeLang === 'en'
+              ? 'Server unreachable — showing local regular hours only.'
+              : 'Serveur injoignable — affichage basé sur les horaires habituels uniquement.'
+          );
         }
       } catch {
+        setSyncError(
+          activeLang === 'en'
+            ? 'Server unreachable — showing local regular hours only.'
+            : 'Serveur injoignable — affichage basé sur les horaires habituels uniquement.'
+        );
         // Fallback to local computation with timezone
+        const fallback = fallbackStateRef.current;
         setAvailability(
           calculateAvailability(
             new Date(),
-            schedule,
+            fallback.schedule,
             [],
             { type: 'auto' },
-            timezone,
+            fallback.timezone,
             activeLang,
-            profile?.mode ?? 'person'
+            urlModeOverride ?? fallback.mode
           )
         );
       }
     },
-    [publicLang, studioToken, timezone, profile?.mode, schedule]
+    [publicLang, studioToken, urlModeOverride]
   );
 
   const handleStudioUnlockSuccess = (newToken: string) => {
@@ -404,11 +449,13 @@ export default function App() {
             schedule={schedule}
             timezone={timezone}
             upcomingSlots={upcomingSlots}
+            upcomingAvailableSlots={upcomingAvailableSlots}
             calendars={calendarsSummary}
             lang={publicLang}
             onChangeLang={setPublicLang}
             now={now}
             lastSyncedAt={lastSyncedAt}
+            syncError={syncError}
             onRefresh={async () => {
               setNow(new Date());
               await fetchServerStatus();
@@ -459,6 +506,9 @@ export default function App() {
                 timezone={timezone}
                 upcomingSlots={upcomingSlots}
                 calendars={calendarsSummary}
+                envCalendars={envCalendars}
+                onRefreshEnvCalendar={handleRefreshEnvCalendar}
+                isSyncing={isSyncing}
                 appBaseUrl={appBaseUrl}
                 studioToken={studioToken}
                 onGoToStudio={() => setCurrentTab('signature')}

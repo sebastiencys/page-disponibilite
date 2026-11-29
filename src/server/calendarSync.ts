@@ -11,6 +11,7 @@ import {
   DEFAULT_SCHEDULE,
   resolveScheduleFromEnv,
   resolveEffectiveTimezone,
+  parseCalendarScheduleDirective,
   type CalendarEvent,
 } from '../lib/availability.ts';
 
@@ -31,6 +32,8 @@ export interface SyncedCalendarInfo {
   lastSync: string | null;
   ok: boolean;
   error?: string;
+  looksFreeBusyOnly?: boolean;
+  directivesCount?: number;
 }
 
 interface CacheEntry {
@@ -94,6 +97,78 @@ export async function readLimitedIcsText(
     throw new IcsTooLargeError(maxBytes);
   }
   return icsText;
+}
+
+const GENERIC_FREE_BUSY_TITLES = new Set([
+  'busy',
+  'occupé',
+  'occupe',
+  'free',
+  'disponible',
+  'événement',
+  'evenement',
+  'no title',
+  'sans titre',
+  'private',
+  'privé',
+  'prive',
+  'tentative',
+  'provisoire',
+  'out of office',
+  'absent',
+  'absent du bureau',
+  'absent(e) du bureau',
+  'absente du bureau',
+  'hors du bureau',
+  'working elsewhere',
+  'travaille ailleurs',
+  'en déplacement',
+  'en deplacement',
+  'away',
+  'reserved',
+  'réservé',
+  'reserve',
+  'not available',
+  'unavailable',
+  'indisponible',
+]);
+
+/**
+ * Inspects parsed calendar events and returns strictly aggregate, privacy-safe diagnostics
+ * (no event titles or URLs): whether the feed appears to strip all event titles to free/busy
+ * placeholders and how many DispoLive schedule directives ([Travail], [Off], OOF/WORKINGELSEWHERE) were detected.
+ */
+export function inspectCalendarFeedDiagnostics(events: CalendarEvent[]): {
+  looksFreeBusyOnly: boolean;
+  directivesCount: number;
+} {
+  if (!Array.isArray(events) || events.length === 0) {
+    return { looksFreeBusyOnly: false, directivesCount: 0 };
+  }
+
+  let allGeneric = true;
+  let directivesCount = 0;
+
+  for (const evt of events) {
+    const cleanTitle = (evt.title || '').trim().toLowerCase();
+    if (!GENERIC_FREE_BUSY_TITLES.has(cleanTitle)) {
+      allGeneric = false;
+    }
+    const msStatus = evt.msBusyStatus?.trim().toUpperCase();
+    if (
+      !evt.isCancelled &&
+      (parseCalendarScheduleDirective(evt.title) !== null ||
+        msStatus === 'OOF' ||
+        msStatus === 'WORKINGELSEWHERE')
+    ) {
+      directivesCount++;
+    }
+  }
+
+  return {
+    looksFreeBusyOnly: allGeneric,
+    directivesCount,
+  };
 }
 
 export function clearCalendarSyncCacheForTests(): void {
@@ -429,6 +504,7 @@ async function syncSingleSource(
     now - cached.fetchedAt < CACHE_TTL_MS
   ) {
     const events = getEventsForTargetTime(cached, targetTime);
+    const diag = inspectCalendarFeedDiagnostics(events);
     return {
       events,
       fetchedAt: cached.fetchedAt,
@@ -440,6 +516,8 @@ async function syncSingleSource(
         fromCache: true,
         lastSync: new Date(cached.fetchedAt).toISOString(),
         ok: true,
+        looksFreeBusyOnly: diag.looksFreeBusyOnly,
+        directivesCount: diag.directivesCount,
       },
     };
   }
@@ -538,6 +616,7 @@ async function syncSingleSource(
 
   if (syncResult.entry) {
     const events = getEventsForTargetTime(syncResult.entry, targetTime);
+    const diag = inspectCalendarFeedDiagnostics(events);
     return {
       events,
       fetchedAt: syncResult.fetchedAt,
@@ -549,6 +628,8 @@ async function syncSingleSource(
         fromCache: syncResult.fromCache,
         lastSync: syncResult.fetchedAt !== null ? new Date(syncResult.fetchedAt).toISOString() : null,
         ok: syncResult.ok,
+        looksFreeBusyOnly: diag.looksFreeBusyOnly,
+        directivesCount: diag.directivesCount,
         ...(!syncResult.ok && syncResult.error ? { error: syncResult.error } : {}),
       },
     };

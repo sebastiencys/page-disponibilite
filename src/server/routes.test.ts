@@ -446,3 +446,156 @@ test('/api/badge.svg and /api/badge.png emit distinct ETags for ?mode=person vs 
   assert.notEqual(shopRes.headers['etag'], personEtag);
 });
 
+test('/api/badge.json and /api/badge.svg emit shop booking vocabulary when ?mode=shop has today events', async () => {
+  const prevEvents = globalStore.events;
+  globalStore.events = [
+    {
+      id: 'shop-booking-1',
+      title: 'Private booking',
+      start: '2026-11-09T14:00:00+01:00',
+      end: '2026-11-09T15:00:00+01:00',
+      isBusy: true,
+    },
+  ];
+  try {
+    const jsonReq = createMockReqRes(
+      'GET',
+      '/api/badge.json?mode=shop&lang=en&time=2026-11-09T10:15:00%2B01:00'
+    );
+    await handleApiRequest(jsonReq.req, jsonReq.res);
+    const jsonRes = await jsonReq.done;
+    assert.equal(jsonRes.statusCode, 200);
+    const payload = JSON.parse(jsonRes.text);
+    assert.equal(payload.appointmentsLabel, '1 booking today');
+
+    const svgReq = createMockReqRes(
+      'GET',
+      '/api/badge.svg?mode=shop&lang=fr&time=2026-11-09T10:15:00%2B01:00'
+    );
+    await handleApiRequest(svgReq.req, svgReq.res);
+    const svgRes = await svgReq.done;
+    assert.equal(svgRes.statusCode, 200);
+    assert.ok(svgRes.text.includes("1 réservation prévue aujourd&apos;hui"));
+  } finally {
+    globalStore.events = prevEvents;
+  }
+});
+
+test('/api/badge.json and /api/badge.svg respect explicit empty role= and company= query params', async () => {
+  const prevRole = process.env.PROFILE_ROLE;
+  const prevCompany = process.env.PROFILE_COMPANY;
+  process.env.PROFILE_ROLE = 'Médecin généraliste';
+  process.env.PROFILE_COMPANY = 'Clinique Bethesda';
+
+  try {
+    const emptyReq = createMockReqRes(
+      'GET',
+      '/api/badge.json?name=Salon&role=&company=&time=2026-11-09T10:15:00%2B01:00'
+    );
+    await handleApiRequest(emptyReq.req, emptyReq.res);
+    const emptyRes = await emptyReq.done;
+    assert.equal(emptyRes.statusCode, 200);
+    const emptyJson = JSON.parse(emptyRes.text);
+    assert.equal(emptyJson.profile.name, 'Salon');
+    assert.equal(emptyJson.profile.role, '');
+    assert.equal(emptyJson.profile.company, '');
+
+    const omittedReq = createMockReqRes(
+      'GET',
+      '/api/badge.json?name=Salon&time=2026-11-09T10:15:00%2B01:00'
+    );
+    await handleApiRequest(omittedReq.req, omittedReq.res);
+    const omittedRes = await omittedReq.done;
+    const omittedJson = JSON.parse(omittedRes.text);
+    assert.equal(omittedJson.profile.role, 'Médecin généraliste');
+    assert.equal(omittedJson.profile.company, 'Clinique Bethesda');
+  } finally {
+    if (prevRole === undefined) delete process.env.PROFILE_ROLE;
+    else process.env.PROFILE_ROLE = prevRole;
+    if (prevCompany === undefined) delete process.env.PROFILE_COMPANY;
+    else process.env.PROFILE_COMPANY = prevCompany;
+  }
+});
+
+test('/api/status and /api/badge.svg honor [Travail] and [Congés] calendar directives directly without env overrides', async () => {
+  const prevWorkDays = process.env.SCHEDULE_WORK_DAYS;
+  const prevHours = process.env.SCHEDULE_HOURS;
+  const prevTz = process.env.SCHEDULE_TIMEZONE;
+  const prevEvents = globalStore.events;
+
+  process.env.SCHEDULE_TIMEZONE = 'Europe/Paris';
+  process.env.SCHEDULE_WORK_DAYS = 'tue-fri';
+  process.env.SCHEDULE_HOURS = '08:30-17:30';
+  globalStore.events = [
+    {
+      id: 'agenda-open-mon',
+      title: '[DispoLive: Travail] Permanence secrète',
+      start: '2026-12-14T08:30:00+01:00',
+      end: '2026-12-14T17:30:00+01:00',
+      isBusy: false,
+    },
+    {
+      id: 'agenda-meeting-mon',
+      title: 'RDV Confidentiel',
+      start: '2026-12-14T10:00:00+01:00',
+      end: '2026-12-14T11:00:00+01:00',
+      isBusy: true,
+    },
+    {
+      id: 'agenda-off-thu',
+      title: '[Congés] Voyage secret',
+      start: '2026-12-17T00:00:00+01:00',
+      end: '2026-12-18T00:00:00+01:00',
+      isAllDay: true,
+      allDayStartDate: '2026-12-17',
+      allDayEndDate: '2026-12-18',
+      isBusy: true,
+    },
+  ];
+
+  try {
+    // Monday 14/12 at 09:00 -> AVAILABLE (exceptional calendar opening), 1 meeting later today
+    const monAvailReq = createMockReqRes('GET', '/api/status?time=2026-12-14T09:00:00%2B01:00&daySlots=1');
+    await handleApiRequest(monAvailReq.req, monAvailReq.res);
+    const monAvailJson = JSON.parse((await monAvailReq.done).text);
+    assert.equal(monAvailJson.availability.status, 'AVAILABLE');
+    assert.equal(monAvailJson.availability.todayAppointmentsCount, 1);
+    assert.equal(monAvailJson.schedule.openings[0].fromCalendar, true);
+    assert.equal(monAvailJson.schedule.openings[0].label, 'Travail exceptionnel');
+    assert.ok(Array.isArray(monAvailJson.upcomingAvailableSlots));
+    assert.ok(monAvailJson.upcomingAvailableSlots.length > 0);
+    assert.equal(monAvailJson.upcomingAvailableSlots[0].isExceptional, true);
+    assert.equal(monAvailJson.dayAvailableSlots.length, 3);
+    assert.equal(monAvailJson.dayBusySlots.length, 1);
+    assert.ok(!JSON.stringify(monAvailJson).includes('Permanence secrète'));
+    assert.ok(!JSON.stringify(monAvailJson).includes('Voyage secret'));
+
+    // Monday 14/12 at 10:15 -> real meeting keeps 1st priority (BUSY)
+    const monBusyReq = createMockReqRes('GET', '/api/badge.svg?time=2026-12-14T10:15:00%2B01:00');
+    await handleApiRequest(monBusyReq.req, monBusyReq.res);
+    const monBusySvg = (await monBusyReq.done).text;
+    assert.ok(monBusySvg.includes('En réunion / Occupé'));
+    assert.ok(monBusySvg.includes('Libre à 11h00'));
+
+    // Thursday 17/12 at 10:00 -> HOLIDAY ("En congés") without leaking "Voyage secret" & 0 dayAvailableSlots
+    const thuReq = createMockReqRes('GET', '/api/status?time=2026-12-17T10:00:00%2B01:00&daySlots=1');
+    await handleApiRequest(thuReq.req, thuReq.res);
+    const thuJson = JSON.parse((await thuReq.done).text);
+    assert.equal(thuJson.availability.status, 'HOLIDAY');
+    assert.equal(thuJson.availability.title, 'En congés');
+    assert.equal(thuJson.availability.subtitle, 'Reprise vendredi à 08h30');
+    assert.deepEqual(thuJson.dayAvailableSlots, []);
+  } finally {
+    globalStore.events = prevEvents;
+    if (prevWorkDays === undefined) delete process.env.SCHEDULE_WORK_DAYS;
+    else process.env.SCHEDULE_WORK_DAYS = prevWorkDays;
+    if (prevHours === undefined) delete process.env.SCHEDULE_HOURS;
+    else process.env.SCHEDULE_HOURS = prevHours;
+    if (prevTz === undefined) delete process.env.SCHEDULE_TIMEZONE;
+    else process.env.SCHEDULE_TIMEZONE = prevTz;
+  }
+});
+
+
+
+

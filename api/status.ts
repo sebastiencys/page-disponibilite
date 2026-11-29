@@ -1,7 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
   calculateAvailability,
+  applyCalendarScheduleDirectives,
   getAnonymizedUpcomingSlots,
+  getAnonymizedBusySlotsForDate,
+  getAvailableSlotsForDate,
+  getUpcomingAvailableSlots,
   getCalendarSummaries,
   formatTimeShort,
   getZonedDateParts,
@@ -59,15 +63,48 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const effectiveProfile = resolveProfileFromEnv(process.env, DEFAULT_PROFILE);
   const mode = normalizeProfileMode(req.query?.mode, effectiveProfile.mode ?? 'person');
 
-  const avail = calculateAvailability(now, schedule, events, undefined, timezone, lang, mode);
-  const upcomingSlots = getAnonymizedUpcomingSlots(events, now, 8, schedule, timezone, lang);
+  const { schedule: resolvedSchedule, events: resolvedEvents } = applyCalendarScheduleDirectives(
+    schedule,
+    events,
+    timezone
+  );
+
+  const avail = calculateAvailability(
+    now,
+    resolvedSchedule,
+    resolvedEvents,
+    undefined,
+    timezone,
+    lang,
+    mode
+  );
+  const upcomingSlots = getAnonymizedUpcomingSlots(
+    resolvedEvents,
+    now,
+    8,
+    resolvedSchedule,
+    timezone,
+    lang
+  );
+  const upcomingAvailableSlots = getUpcomingAvailableSlots(
+    resolvedEvents,
+    now,
+    14,
+    24,
+    resolvedSchedule,
+    timezone
+  );
   const calendarSummaries = getCalendarSummaries(
     now,
-    events,
-    schedule,
+    resolvedEvents,
+    resolvedSchedule,
     timezone,
     synced.calendars.map(c => ({ id: c.id, label: c.label }))
   );
+
+  const zonedNow = getZonedDateParts(now, timezone);
+  const todayDateStr = `${zonedNow.year}-${String(zonedNow.month).padStart(2, '0')}-${String(zonedNow.day).padStart(2, '0')}`;
+  const includeDaySlots = req.query?.daySlots === '1' || req.query?.daySlots === 'true';
 
   const statusPayload = {
     now: now.toISOString(),
@@ -78,7 +115,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     calendars: calendarSummaries,
     envCalendars: studioAuthed ? synced.calendars : [],
     upcomingSlots,
-    schedule,
+    upcomingAvailableSlots,
+    ...(includeDaySlots
+      ? {
+          dayAvailableSlots: getAvailableSlotsForDate(
+            todayDateStr,
+            resolvedEvents,
+            resolvedSchedule,
+            timezone,
+            undefined,
+            true
+          ),
+          dayBusySlots: getAnonymizedBusySlotsForDate(
+            todayDateStr,
+            resolvedEvents,
+            resolvedSchedule,
+            timezone,
+            lang,
+            true
+          ),
+        }
+      : {}),
+    schedule: resolvedSchedule,
     profile: {
       name: effectiveProfile.name,
       role: effectiveProfile.role,
@@ -88,7 +146,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       mode,
     },
   };
-  const zonedNow = getZonedDateParts(now, timezone);
   const etag = computeSemanticWeakEtag({
     ...statusPayload,
     now: undefined,

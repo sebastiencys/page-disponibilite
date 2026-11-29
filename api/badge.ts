@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
   calculateAvailability,
+  applyCalendarScheduleDirectives,
   getCalendarSummaries,
   normalizeAppLang,
   normalizeProfileMode,
@@ -49,14 +50,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const lang = normalizeAppLang(query.lang, 'fr');
   const effectiveProfile = resolveProfileFromEnv(process.env, DEFAULT_PROFILE);
   const mode = normalizeProfileMode(query.mode, effectiveProfile.mode ?? 'person');
-  const sanitizeField = (val: unknown, fallback: string) => {
+  const sanitizeField = (val: unknown, fallback: string, allowEmpty = false) => {
     if (typeof val !== 'string') return fallback;
-    const trimmed = val.trim();
-    return trimmed ? trimmed.slice(0, 120) : fallback;
+    const trimmed = val.trim().slice(0, 120);
+    if (!trimmed && !allowEmpty) return fallback;
+    return trimmed;
   };
-  const safeName = sanitizeField(query.name, effectiveProfile.name);
-  const safeRole = sanitizeField(query.role, effectiveProfile.role);
-  const safeCompany = sanitizeField(query.company, effectiveProfile.company);
+  const safeName = sanitizeField(query.name, effectiveProfile.name, false);
+  const safeRole = sanitizeField(query.role, effectiveProfile.role, true);
+  const safeCompany = sanitizeField(query.company, effectiveProfile.company, true);
 
   // Determine format from query, URL or accept header
   let format = (typeof query.format === 'string' ? query.format : '').toLowerCase();
@@ -98,13 +100,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   // Calculate live availability (automatic truthful calendar & schedule evaluation)
   const timezone = resolveEffectiveTimezone(process.env, schedule);
-  const avail = calculateAvailability(now, schedule, events, override, timezone, lang, mode);
+  const { schedule: resolvedSchedule, events: resolvedEvents } = applyCalendarScheduleDirectives(
+    schedule,
+    events,
+    timezone
+  );
+  const avail = calculateAvailability(
+    now,
+    resolvedSchedule,
+    resolvedEvents,
+    override,
+    timezone,
+    lang,
+    mode
+  );
 
   if (format === 'json') {
     const calendarSummaries = getCalendarSummaries(
       now,
-      events,
-      schedule,
+      resolvedEvents,
+      resolvedSchedule,
       timezone,
       synced.calendars.map(c => ({ id: c.id, label: c.label }))
     );
@@ -115,6 +130,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       timezone,
       now,
       lang,
+      mode,
       calendars: calendarSummaries,
     });
     const etag = computeSemanticWeakEtag({ ...payload, updatedAt: undefined });
@@ -154,6 +170,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       role: safeRole,
       company: safeCompany,
       lang,
+      mode,
     });
     return res.status(200).send(svg);
   }
@@ -167,6 +184,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     role: safeRole,
     company: safeCompany,
     lang,
+    mode,
   });
   res.setHeader('Content-Length', png.length);
   return res.status(200).send(png);

@@ -243,3 +243,94 @@ END:VCALENDAR`;
   assert.ok(String(events[2].start).startsWith('2026-12-31'));
 });
 
+test('parseIcsEvents ignores nested VALARM properties (SUMMARY, UID, DURATION) inside VEVENT', () => {
+  const ics = `BEGIN:VCALENDAR
+VERSION:2.0
+X-WR-TIMEZONE:Indian/Reunion
+BEGIN:VEVENT
+UID:work-dec14
+SUMMARY:[Travail] Journée exceptionnelle
+DTSTART;VALUE=DATE:20261214
+DTEND;VALUE=DATE:20261215
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+UID:alarm-override-1
+SUMMARY:Reminder
+DESCRIPTION:Alarm notification
+TRIGGER:-PT15M
+DURATION:PT15M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:off-dec17
+SUMMARY:[Off]
+DTSTART;VALUE=DATE:20261217
+DTEND;VALUE=DATE:20261218
+TRANSP:TRANSPARENT
+BEGIN:VALARM
+ACTION:DISPLAY
+SUMMARY:Alarm notification
+TRIGGER:-PT30M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:cancelled-work
+SUMMARY:[Travail] Annulé
+DTSTART;VALUE=DATE:20261221
+DTEND;VALUE=DATE:20261222
+STATUS:CANCELLED
+END:VEVENT
+END:VCALENDAR`;
+
+  const rangeStart = createDateInTimezone('2026-12-01', '00:00', 'Indian/Reunion');
+  const rangeEnd = createDateInTimezone('2026-12-31', '23:59', 'Indian/Reunion');
+  const events = parseIcsEvents(ics, 'Indian/Reunion', { rangeStart, rangeEnd });
+
+  assert.equal(events.length, 3);
+  assert.equal(events[0].id, 'work-dec14');
+  assert.equal(events[0].title, '[Travail] Journée exceptionnelle');
+  assert.equal(events[0].isAllDay, true);
+  assert.equal(events[0].allDayStartDate, '2026-12-14');
+  assert.equal(events[0].isBusy, false);
+
+  assert.equal(events[1].id, 'off-dec17');
+  assert.equal(events[1].title, '[Off]');
+  assert.equal(events[1].isAllDay, true);
+  assert.equal(events[1].allDayStartDate, '2026-12-17');
+
+  assert.equal(events[2].isCancelled, true);
+});
+
+test('parseIcsEvents preserves X-MICROSOFT-CDO-BUSYSTATUS OOF and WORKINGELSEWHERE even when Outlook masks SUMMARY', () => {
+  const ics = `BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:outlook-we-14
+SUMMARY:Travaille ailleurs
+DTSTART;VALUE=DATE:20261214
+DTEND;VALUE=DATE:20261215
+TRANSP:TRANSPARENT
+X-MICROSOFT-CDO-BUSYSTATUS:WORKINGELSEWHERE
+END:VEVENT
+BEGIN:VEVENT
+UID:outlook-oof-17
+SUMMARY:Absent du bureau
+DTSTART;VALUE=DATE:20261217
+DTEND;VALUE=DATE:20261218
+TRANSP:OPAQUE
+X-MICROSOFT-CDO-BUSYSTATUS:OOF
+END:VEVENT
+END:VCALENDAR`;
+
+  const rangeStart = createDateInTimezone('2026-12-01', '00:00', 'Indian/Reunion');
+  const rangeEnd = createDateInTimezone('2026-12-31', '23:59', 'Indian/Reunion');
+  const events = parseIcsEvents(ics, 'Indian/Reunion', { rangeStart, rangeEnd });
+
+  assert.equal(events.length, 2);
+  assert.equal(events[0].msBusyStatus, 'WORKINGELSEWHERE');
+  assert.equal(events[0].isBusy, false);
+  assert.equal(events[1].msBusyStatus, 'OOF');
+  assert.equal(events[1].isBusy, true);
+});
+

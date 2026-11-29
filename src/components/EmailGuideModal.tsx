@@ -2,12 +2,12 @@ import React from 'react';
 import {
   HelpCircle,
   Lightbulb,
-  CheckCircle2,
   Server,
   Layers,
   ShieldCheck,
-  ExternalLink,
-  ChevronRight,
+  CalendarCheck2,
+  CalendarOff,
+  FlaskConical,
 } from 'lucide-react';
 
 export const EmailGuideModal: React.FC = () => {
@@ -68,6 +68,81 @@ export const EmailGuideModal: React.FC = () => {
           <p className="text-amber-900/90 dark:text-amber-200/90">
             Gmail (<code className="font-mono bg-amber-100/80 dark:bg-amber-900/60 px-1 py-0.5 rounded text-[11px]">googleusercontent.com</code>) et{' '}
             <strong>Apple Mail Privacy Protection</strong> passent les images par leurs propres serveurs proxy et peuvent conserver en cache l'image d'un e-mail déjà ouvert pendant plusieurs minutes à quelques heures. En revanche, chaque nouvel e-mail ouvert déclenche un appel frais, et le lien cliquable vers votre <strong>page publique</strong> (ainsi que le flux <code className="font-mono">/api/badge.json</code>) reflète toujours votre statut à la seconde près.
+          </p>
+        </div>
+      </div>
+
+      {/* Exceptional Workdays & Closures Guide */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-6">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            <CalendarCheck2 className="w-4 h-4" />
+            <span>Exceptions ponctuelles</span>
+          </div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+            Jours travaillés &amp; congés exceptionnels (via votre agenda ou le .env)
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            Vous ne travaillez pas le lundi mais devez assurer une permanence exceptionnelle, ou au contraire poser un jeudi off ? Pilotez-le directement depuis votre agenda Google Calendar / Outlook / Apple Calendar sans modifier le serveur.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Exceptional Opening */}
+          <div className="p-4 sm:p-5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2.5">
+            <div className="flex items-center gap-2 font-bold text-sm text-emerald-950 dark:text-emerald-100">
+              <CalendarCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Travailler un jour normalement off</span>
+            </div>
+            <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
+              Créez un événement titré{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">[Travail]</code>{' '}
+              ou{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">[Ouvert]</code>{' '}
+              (ex. <code className="font-mono">08:30 → 17:30</code>, ou journée entière pour vos horaires habituels).
+            </p>
+            <ul className="space-y-1 text-[11px] text-emerald-900/85 dark:text-emerald-200/85 list-disc list-inside">
+              <li>
+                Conseil : réglez l&apos;événement sur <strong>« Libre / Disponible »</strong> afin de ne pas bloquer votre prise de rendez-vous.
+              </li>
+              <li>
+                Vos réunions réelles de la journée gardent toujours la <strong>priorité au 1er plan</strong>.
+              </li>
+            </ul>
+          </div>
+
+          {/* Exceptional Closure */}
+          <div className="p-4 sm:p-5 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200/80 dark:border-violet-800/60 space-y-2.5">
+            <div className="flex items-center gap-2 font-bold text-sm text-violet-950 dark:text-violet-100">
+              <CalendarOff className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+              <span>Poser un congé ou jour férié</span>
+            </div>
+            <p className="text-xs text-violet-900/90 dark:text-violet-200/90 leading-relaxed">
+              Créez un événement journée entière (ou ≥ 6 h) titré{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Congés]</code>,{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Off]</code>{' '}
+              ou{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Férié]</code>.
+            </p>
+            <ul className="space-y-1 text-[11px] text-violet-900/85 dark:text-violet-200/85 list-disc list-inside">
+              <li>
+                Affiche <strong>En congés</strong> / <strong>Jour férié</strong> avec reprise au prochain jour ouvré, sans fausser le compteur de RDV.
+              </li>
+              <li>
+                Un bloc <code className="font-mono">[Off]</code> de moins de 6 h (ex. 14h–16h) ne bloque que ces heures-là.
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
+          <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+            <FlaskConical className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>Confidentialité, .env &amp; Simulateur</span>
+          </div>
+          <p className="leading-relaxed">
+            Seules les balises explicites (<code className="font-mono">[Travail]</code>, <code className="font-mono">[DispoLive: Off]</code>, <code className="font-mono">#DispoLive-Travail</code>…) sont détectées, et aucun texte personnel du titre n&apos;est jamais exposé. Pour des règles permanentes côté serveur, utilisez{' '}
+            <code className="font-mono font-semibold">SCHEDULE_OPENINGS</code> / <code className="font-mono font-semibold">SCHEDULE_CLOSURES</code> dans <code className="font-mono">.env</code>. Vous pouvez tout tester sans risque dans le <strong>Bac à sable du Simulateur</strong>.
           </p>
         </div>
       </div>

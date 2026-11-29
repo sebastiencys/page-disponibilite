@@ -247,6 +247,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
   };
 
   // Canonical clean URL (for copying / HTML / Markdown) vs cache-busted preview URL
+  const badgeModeParam: ProfileMode = isShopMode ? 'shop' : 'person';
   const badgeUrl = buildBadgePublicUrl(appBaseUrl, {
     format,
     style: badgeStyle,
@@ -255,6 +256,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
     role: profile.role,
     company: profile.company,
     lang: badgeLang,
+    mode: badgeModeParam,
   });
   const previewBadgeUrl = buildBadgePreviewUrl(
     appBaseUrl,
@@ -266,15 +268,28 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
       role: profile.role,
       company: profile.company,
       lang: badgeLang,
+      mode: badgeModeParam,
     },
     refreshKey
   );
-  const badgeJsonUrl = `${appBaseUrl}/api/badge.json${badgeLang === 'en' ? '?lang=en' : ''}`;
-  const publicPageUrl = `${appBaseUrl}?view=public${badgeLang === 'en' ? '&lang=en' : ''}`;
+  const jsonQueryParams = new URLSearchParams();
+  if (badgeLang === 'en') jsonQueryParams.set('lang', 'en');
+  if (isShopMode) jsonQueryParams.set('mode', 'shop');
+  const jsonQs = jsonQueryParams.toString();
+  const cleanOriginBase = appBaseUrl.replace(/\/+$/, '');
+  const badgeJsonUrl = `${cleanOriginBase}/api/badge.json${jsonQs ? `?${jsonQs}` : ''}`;
+  const publicPageUrl = `${cleanOriginBase}/?view=public${badgeLang === 'en' ? '&lang=en' : ''}${isShopMode ? '&mode=shop' : ''}`;
 
   const todayCount = Math.max(0, Math.floor(availability.todayAppointmentsCount ?? 0));
   const hasTodayRdvs = todayCount > 0;
-  const dotDimLabel = hasTodayRdvs ? (todayCount >= 10 ? '44 × 38 px' : '42 × 38 px') : '36 × 36 px';
+  const dotDimLabel = hasTodayRdvs
+    ? todayCount >= 100
+      ? '46 × 38 px'
+      : todayCount >= 10
+      ? '44 × 38 px'
+      : '42 × 38 px'
+    : '36 × 36 px';
+  const dotImgHeight = hasTodayRdvs ? 38 : 36;
   const pillDimLabel = hasTodayRdvs ? '400 × 70 px' : '400 × 54 px';
   const cardDimLabel = hasTodayRdvs ? '380 × 118 px' : '380 × 100 px';
   const sigDimLabel = hasTodayRdvs ? '480 × 132 px' : '480 × 114 px';
@@ -291,11 +306,9 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
       : "Roboto, Arial, sans-serif";
 
     const rawName = profile.name || DEFAULT_PROFILE.name;
-    const rawRole = profile.role || '';
-    const rawCompany = profile.company || '';
+    const rawSubtitle = [profile.role, profile.company].filter(Boolean).join(' • ');
     const safeName = escapeHtml(rawName);
-    const safeRole = escapeHtml(rawRole);
-    const safeCompany = escapeHtml(rawCompany);
+    const safeSubtitle = escapeHtml(rawSubtitle);
     const safeBookingUrl = safeProfileBookingUrl ? escapeHtml(safeProfileBookingUrl) : '';
     const safePublicUrl = escapeHtml(publicPageUrl);
 
@@ -307,6 +320,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
       role: profile.role || DEFAULT_PROFILE.role,
       company: profile.company || DEFAULT_PROFILE.company,
       lang: badgeLang,
+      mode: badgeModeParam,
     });
     const safeBadgeSrc = escapeHtml(badgeSrc);
     const bookText = isShopMode
@@ -344,13 +358,13 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
 </table>`;
     }
 
-    // Style 2: Point Minimaliste (36x36 ou avec pastille compteur RDV du jour)
+    // Style 2: Point Minimaliste (36x36 ou 38px avec pastille compteur RDV/réservations du jour)
     if (badgeStyle === 'dot') {
       return `<table cellpadding="0" cellspacing="0" border="0" style="font-family: ${fontFamily}; font-size: 14px; line-height: 1.4; color: #1e293b;">
   <tr>
     <td style="padding-bottom: 6px;">
       <span style="font-size: 16px; font-weight: 700; color: #0f172a;">${safeName}</span>
-      ${safeRole ? `<br /><span style="font-size: 13px; color: #64748b;">${safeRole}${safeCompany ? ` • ${safeCompany}` : ''}</span>` : ''}
+      ${safeSubtitle ? `<br /><span style="font-size: 13px; color: #64748b;">${safeSubtitle}</span>` : ''}
     </td>
   </tr>
   <tr>
@@ -360,7 +374,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
         <tr>
           <td valign="middle" style="vertical-align: middle; padding-right: 8px;">
             <a href="${safePublicUrl}" target="_blank" rel="noopener noreferrer" style="text-decoration: none; display: inline-block;">
-              <img src="${safeBadgeSrc}" alt="${liveStatusText}" height="36" style="display: block; border: 0; outline: none; height: 36px; width: auto;" />
+              <img src="${safeBadgeSrc}" alt="${liveStatusText}" height="${dotImgHeight}" style="display: block; border: 0; outline: none; height: ${dotImgHeight}px; width: auto;" />
             </a>
           </td>
           <td valign="middle" style="vertical-align: middle; font-size: 12px; color: #475569;">
@@ -393,7 +407,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
   <tr>
     <td style="padding-bottom: 8px;">
       <span style="font-size: 16px; font-weight: 700; color: #0f172a;">${safeName}</span>
-      ${safeRole ? `<br /><span style="font-size: 13px; color: #64748b;">${safeRole}${safeCompany ? ` • ${safeCompany}` : ''}</span>` : ''}
+      ${safeSubtitle ? `<br /><span style="font-size: 13px; color: #64748b;">${safeSubtitle}</span>` : ''}
     </td>
   </tr>
   <tr>
@@ -434,7 +448,8 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
   const handleCopyRichText = async () => {
     try {
       const htmlContent = generateHtmlSignature();
-      const textContent = `${profile.name}\n${profile.role} - ${profile.company}\n${badgeUrl}`;
+      const subtitleLine = [profile.role, profile.company].filter(Boolean).join(' - ');
+      const textContent = [profile.name, subtitleLine, badgeUrl].filter(Boolean).join('\n');
 
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
         const htmlBlob = new Blob([htmlContent], { type: 'text/html' });
@@ -923,7 +938,13 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
               <div className="flex items-center">
                 <span className="w-16 font-semibold text-slate-400 dark:text-slate-500">Objet :</span>
                 <span className="text-slate-900 dark:text-slate-100 font-semibold">
-                  {emailClientTab === 'outlook'
+                  {isShopMode
+                    ? emailClientTab === 'outlook'
+                      ? 'RE: Horaires et réservation [Outlook 365]'
+                      : emailClientTab === 'apple'
+                      ? 'Re: Créneaux disponibles & visite'
+                      : "Re: Demande d'information & réservation"
+                    : emailClientTab === 'outlook'
                     ? 'RE: Disponibilités pour le projet [Outlook 365]'
                     : emailClientTab === 'apple'
                     ? 'Re: Créneaux de réunion & suivi'
@@ -945,11 +966,11 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
               <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                 <p>Bonjour,</p>
                 <p>
-                  Merci pour votre message ! Je serais ravi de vous accompagner sur ce projet.
-                  Vous pouvez consulter ma disponibilité en temps réel ci-dessous dans ma signature
-                  avant de me proposer un échange ou de réserver un créneau :
+                  {isShopMode
+                    ? "Merci pour votre message ! Voici nos informations pour votre visite ou prise de rendez-vous. Vous pouvez consulter nos horaires et notre statut d'ouverture en temps réel ci-dessous avant de réserver :"
+                    : 'Merci pour votre message ! Je serais ravi de vous accompagner sur ce projet. Vous pouvez consulter ma disponibilité en temps réel ci-dessous dans ma signature avant de me proposer un échange ou de réserver un créneau :'}
                 </p>
-                <p>Bien cordialement,</p>
+                <p>{isShopMode ? 'À bientôt,' : 'Bien cordialement,'}</p>
               </div>
 
               {/* Live Rendered Signature in Email */}
@@ -980,7 +1001,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     <div>
                       <div className="mb-2.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-800/70 px-2.5 py-1 rounded-md inline-flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                        Format Tout-en-un ({sigDimLabel}) : Avatar, nom, poste et statut multiligne
+                        Format Tout-en-un ({sigDimLabel}) : Avatar, nom, {isShopMode ? 'activité' : 'poste'} et statut multiligne
                       </div>
                       <div className="my-1 block">
                         <img
@@ -997,9 +1018,11 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                   {badgeStyle === 'dot' && (
                     <div>
                       <div className={`text-sm font-bold ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-100' : 'text-slate-900 dark:text-slate-100'}`}>{profile.name}</div>
-                      <div className={`text-xs mb-2.5 ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                        {profile.role} {profile.company && `• ${profile.company}`}
-                      </div>
+                      {(profile.role || profile.company) && (
+                        <div className={`text-xs mb-2.5 ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                          {[profile.role, profile.company].filter(Boolean).join(' • ')}
+                        </div>
+                      )}
                       <div className={`my-1.5 flex items-center gap-3 p-2.5 rounded-lg border w-fit shadow-xs ${
                         badgeTheme === 'dark' || badgeTheme === 'transparent-dark'
                           ? 'bg-slate-900 border-slate-700'
@@ -1029,9 +1052,11 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                   {badgeStyle === 'card' && (
                     <div>
                       <div className={`text-sm font-bold ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-100' : 'text-slate-900 dark:text-slate-100'}`}>{profile.name}</div>
-                      <div className={`text-xs mb-2 ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                        {profile.role} {profile.company && `• ${profile.company}`}
-                      </div>
+                      {(profile.role || profile.company) && (
+                        <div className={`text-xs mb-2 ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                          {[profile.role, profile.company].filter(Boolean).join(' • ')}
+                        </div>
+                      )}
                       <div className={`mb-2 text-[11px] font-medium ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
                         {badgeLang === 'en'
                           ? `Framed widget ${cardDimLabel}: status, schedule${hasTodayRdvs ? (isShopMode ? " and today's bookings" : ' and daily meetings') : ''}:`
@@ -1052,9 +1077,11 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                   {badgeStyle === 'pill' && (
                     <div>
                       <div className={`text-sm font-bold ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-100' : 'text-slate-900 dark:text-slate-100'}`}>{profile.name}</div>
-                      <div className={`text-xs mb-2 ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                        {profile.role} {profile.company && `• ${profile.company}`}
-                      </div>
+                      {(profile.role || profile.company) && (
+                        <div className={`text-xs mb-2 ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                          {[profile.role, profile.company].filter(Boolean).join(' • ')}
+                        </div>
+                      )}
                       <div className={`mb-2 text-[11px] font-medium ${badgeTheme === 'dark' || badgeTheme === 'transparent-dark' ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
                         {badgeLang === 'en'
                           ? `Pill ${pillDimLabel}: status, schedule${hasTodayRdvs ? (isShopMode ? " and today's bookings" : ' and daily meetings') : ''}:`
@@ -1437,6 +1464,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     role: profile.role,
                     company: profile.company,
                     lang: badgeLang,
+                    mode: badgeModeParam,
                   },
                   refreshKey
                 )}
@@ -1497,6 +1525,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     role: profile.role,
                     company: profile.company,
                     lang: badgeLang,
+                    mode: badgeModeParam,
                   },
                   refreshKey
                 )}
@@ -1557,6 +1586,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     role: profile.role,
                     company: profile.company,
                     lang: badgeLang,
+                    mode: badgeModeParam,
                   },
                   refreshKey
                 )}
@@ -1617,6 +1647,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     role: profile.role,
                     company: profile.company,
                     lang: badgeLang,
+                    mode: badgeModeParam,
                   },
                   refreshKey
                 )}

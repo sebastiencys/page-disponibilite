@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import type { AppLang } from '../lib/availability.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
@@ -10,15 +10,53 @@ interface PWAInstallButtonProps {
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ lang = 'fr' }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const isEn = lang === 'en';
 
   useEffect(() => {
     if (!showIOSGuide) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = window.setTimeout(() => {
+      closeButtonRef.current?.focus();
+    }, 0);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowIOSGuide(false);
+      if (e.key === 'Escape') {
+        setShowIOSGuide(false);
+        return;
+      }
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusable = Array.from(
+          modalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      previousFocusRef.current?.focus?.();
+    };
   }, [showIOSGuide]);
 
   if (isInstalled) {
@@ -58,6 +96,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ lang = 'fr' 
             onClick={() => setShowIOSGuide(false)}
           >
             <div
+              ref={modalRef}
               role="dialog"
               aria-modal="true"
               aria-labelledby="ios-install-title"
@@ -69,6 +108,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ lang = 'fr' 
                   {isEn ? 'Install on iPhone / iPad' : 'Installer sur iPhone / iPad'}
                 </h3>
                 <button
+                  ref={closeButtonRef}
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
                   aria-label={isEn ? 'Close' : 'Fermer'}

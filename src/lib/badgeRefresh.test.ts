@@ -117,3 +117,35 @@ test('buildBadgePublicUrl includes lang=en only when English is requested', () =
   assert.ok(enUrl.includes('theme=transparent-dark'));
 });
 
+test('buildBadgePublicUrl includes mode=shop only when mode is shop', () => {
+  const baseParams = {
+    format: 'svg' as const,
+    style: 'signature' as const,
+    theme: 'light' as const,
+    name: 'Salon Lumiere',
+    role: '',
+    company: 'Paris',
+  };
+  const omittedModeUrl = buildBadgePublicUrl('https://dispolive.example.com', baseParams);
+  const personModeUrl = buildBadgePublicUrl('https://dispolive.example.com', { ...baseParams, mode: 'person' });
+  const shopModeUrl = buildBadgePublicUrl('https://dispolive.example.com', { ...baseParams, mode: 'shop' });
+
+  assert.ok(!omittedModeUrl.includes('mode='));
+  assert.ok(!personModeUrl.includes('mode='));
+  assert.ok(shopModeUrl.includes('&mode=shop'));
+});
+
+test('buildBadgePublicUrl preserves explicit empty role and company strings', () => {
+  const url = buildBadgePublicUrl('https://dispolive.example.com', {
+    format: 'svg',
+    style: 'signature',
+    theme: 'light',
+    name: 'Salon Lumiere',
+    role: '',
+    company: '',
+  });
+  assert.ok(url.includes('&role=&company='), `Expected empty role & company in URL: ${url}`);
+});
+
+
+

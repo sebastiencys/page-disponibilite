@@ -18,21 +18,33 @@ import {
   CalendarCheck2,
   CalendarDays,
   CalendarOff,
+  CalendarPlus,
   ArrowRight,
+  FlaskConical,
+  Plus,
+  Trash2,
+  Play,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   calculateAvailability,
+  applyCalendarScheduleDirectives,
   computePresetDateTime,
   createDateInTimezone,
   getZonedDateParts,
   getEffectiveLunchBreak,
+  getEffectiveDaySchedule,
   getClosureForDate,
   getUpcomingClosures,
+  getUpcomingOpenings,
   getOffDayLabel,
   type AppLang,
   type ProfileMode,
   type SimulatorPreset,
   type ScheduleConfig,
+  type OpeningPeriod,
+  type ClosurePeriod,
   type UserProfile,
   type AvailabilityResult,
   type AnonymizedSlot,
@@ -41,6 +53,7 @@ import {
   DEFAULT_SCHEDULE,
   DEFAULT_PROFILE,
 } from '../lib/availability.ts';
+import { convertScheduleToGranularEnv } from '../lib/envJson.ts';
 import {
   renderBadgeSvg,
   type BadgeStyle,
@@ -48,12 +61,23 @@ import {
 } from '../lib/badgeSvg.ts';
 import { copyTextToClipboard } from '../lib/clipboard.ts';
 
+interface SimulatorEnvCalendarInfo {
+  id: string;
+  label: string;
+  ok: boolean;
+  looksFreeBusyOnly?: boolean;
+  directivesCount?: number;
+}
+
 interface AvailabilitySimulatorProps {
   schedule?: ScheduleConfig;
   profile?: UserProfile;
   timezone?: string;
   upcomingSlots?: AnonymizedSlot[];
   calendars?: CalendarSummaryItem[];
+  envCalendars?: SimulatorEnvCalendarInfo[];
+  onRefreshEnvCalendar?: () => Promise<void>;
+  isSyncing?: boolean;
   appBaseUrl: string;
   studioToken?: string;
   onGoToStudio?: () => void;
@@ -65,6 +89,9 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
   timezone = schedule.timezone || 'Europe/Paris',
   upcomingSlots = [],
   calendars = [],
+  envCalendars = [],
+  onRefreshEnvCalendar,
+  isSyncing = false,
   appBaseUrl,
   studioToken = '',
   onGoToStudio,
@@ -91,9 +118,37 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
   const [lang, setLang] = useState<AppLang>('fr');
   const [simMode, setSimMode] = useState<ProfileMode>(profile?.mode ?? 'person');
   const [copiedStyle, setCopiedStyle] = useState<string | null>(null);
+  const [copiedSandboxEnv, setCopiedSandboxEnv] = useState(false);
+
+  // Temporary Simulator Sandbox rules (non-destructive local testing)
+  type SandboxRuleTab = 'opening' | 'closure' | 'event';
+  interface SandboxTestEvent {
+    id: string;
+    dateStr: string;
+    startTime: string;
+    endTime: string;
+    isAllDay: boolean;
+    title: string;
+    calendarLabel?: string;
+  }
+
+  const [sandboxTab, setSandboxTab] = useState<SandboxRuleTab>('opening');
+  const [sandboxOpenings, setSandboxOpenings] = useState<OpeningPeriod[]>([]);
+  const [sandboxClosures, setSandboxClosures] = useState<ClosurePeriod[]>([]);
+  const [sandboxEvents, setSandboxEvents] = useState<SandboxTestEvent[]>([]);
+
+  const [draftDate, setDraftDate] = useState<string>(initialDateStr);
+  const [draftStartTime, setDraftStartTime] = useState<string>('08:30');
+  const [draftEndTime, setDraftEndTime] = useState<string>('17:30');
+  const [draftLabel, setDraftLabel] = useState<string>('');
+  const [draftClosureType, setDraftClosureType] = useState<'vacation' | 'holiday'>('vacation');
+  const [draftEventAllDay, setDraftEventAllDay] = useState<boolean>(false);
+  const [draftEventCalendar] = useState<string>('');
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
 
   const hasUserChangedModeRef = useRef(false);
   const hasUserChangedDateTimeRef = useRef(false);
+  const hasUserChangedDraftDateRef = useRef(false);
 
   // Keep simulated mode synced when async /api/status resolves profile.mode (e.g. direct ?view=simulator load)
   useEffect(() => {
@@ -107,6 +162,9 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
     if (!hasUserChangedDateTimeRef.current) {
       setDateStr(initialDateStr);
       setTimeStr(initialTimeStr);
+    }
+    if (!hasUserChangedDraftDateRef.current) {
+      setDraftDate(initialDateStr);
     }
   }, [timezone, initialDateStr, initialTimeStr]);
 
@@ -131,20 +189,83 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
 
   const simulatedIso = simulatedDate.toISOString();
 
-  // Privacy-safe anonymized busy events for instant local fallback
-  const anonymizedEvents = useMemo<CalendarEvent[]>(() => {
-    return upcomingSlots.map((slot, idx) => ({
+  const scheduleWithSandboxRules = useMemo<ScheduleConfig>(() => {
+    if (sandboxOpenings.length === 0 && sandboxClosures.length === 0) {
+      return schedule;
+    }
+    return {
+      ...schedule,
+      openings: [...(schedule.openings || []), ...sandboxOpenings],
+      closures: [...(schedule.closures || []), ...sandboxClosures],
+    };
+  }, [schedule, sandboxOpenings, sandboxClosures]);
+
+  const hasSandboxRules =
+    sandboxOpenings.length > 0 || sandboxClosures.length > 0 || sandboxEvents.length > 0;
+
+  const addOneDayStr = (dStr: string): string => {
+    const [y, m, d] = dStr.split('-').map(Number);
+    const next = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + 1));
+    return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
+  };
+
+  // Privacy-safe anonymized busy events + user's temporary sandbox test events
+  const allSimulatedEvents = useMemo<CalendarEvent[]>(() => {
+    const baseEvents: CalendarEvent[] = upcomingSlots.map((slot, idx) => ({
       id: `sim-slot-${idx}`,
       title: slot.label || 'Créneau réservé',
       start: slot.start,
       end: slot.end,
       isBusy: true,
     }));
-  }, [upcomingSlots]);
+
+    const extraEvents: CalendarEvent[] = sandboxEvents.map(evt => {
+      if (evt.isAllDay) {
+        const nextDate = addOneDayStr(evt.dateStr);
+        return {
+          id: evt.id,
+          title: evt.title || 'Journée occupée (test)',
+          start: createDateInTimezone(evt.dateStr, '00:00', timezone).toISOString(),
+          end: createDateInTimezone(nextDate, '00:00', timezone).toISOString(),
+          isAllDay: true,
+          allDayStartDate: evt.dateStr,
+          allDayEndDate: nextDate,
+          isBusy: true,
+          ...(evt.calendarLabel ? { calendarLabel: evt.calendarLabel } : {}),
+        };
+      }
+      return {
+        id: evt.id,
+        title: evt.title || 'Réunion de test',
+        start: createDateInTimezone(evt.dateStr, evt.startTime, timezone).toISOString(),
+        end: createDateInTimezone(evt.dateStr, evt.endTime, timezone).toISOString(),
+        isAllDay: false,
+        isBusy: true,
+        ...(evt.calendarLabel ? { calendarLabel: evt.calendarLabel } : {}),
+      };
+    });
+
+    return [...baseEvents, ...extraEvents];
+  }, [upcomingSlots, sandboxEvents, timezone]);
+
+  const resolvedDirectives = useMemo(
+    () => applyCalendarScheduleDirectives(scheduleWithSandboxRules, allSimulatedEvents, timezone),
+    [scheduleWithSandboxRules, allSimulatedEvents, timezone]
+  );
+
+  const effectiveSchedule = resolvedDirectives.schedule;
 
   const localSimulatedAvailability = useMemo<AvailabilityResult>(() => {
-    return calculateAvailability(simulatedDate, schedule, anonymizedEvents, { type: 'auto' }, timezone, lang, simMode);
-  }, [simulatedDate, schedule, anonymizedEvents, timezone, lang, simMode]);
+    return calculateAvailability(
+      simulatedDate,
+      effectiveSchedule,
+      resolvedDirectives.events,
+      { type: 'auto' },
+      timezone,
+      lang,
+      simMode
+    );
+  }, [simulatedDate, effectiveSchedule, resolvedDirectives.events, timezone, lang, simMode]);
 
   const [serverSimulation, setServerSimulation] = useState<{
     iso: string;
@@ -154,8 +275,11 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
     calendars?: CalendarSummaryItem[];
   } | null>(null);
 
-  // Query server /api/status?time=...&lang=...&mode=... so ALL calendar events are evaluated truthfully
+  // Query server /api/status?time=...&lang=...&mode=... when no local sandbox rules override it
   useEffect(() => {
+    if (hasSandboxRules) {
+      return;
+    }
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
@@ -187,10 +311,11 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [simulatedIso, lang, simMode, studioToken]);
+  }, [simulatedIso, lang, simMode, studioToken, hasSandboxRules]);
 
   const simulatedAvailability = useMemo<AvailabilityResult>(() => {
     if (
+      !hasSandboxRules &&
       serverSimulation &&
       serverSimulation.iso === simulatedIso &&
       serverSimulation.lang === lang &&
@@ -199,14 +324,14 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
       return serverSimulation.availability;
     }
     return localSimulatedAvailability;
-  }, [serverSimulation, simulatedIso, lang, simMode, localSimulatedAvailability]);
+  }, [hasSandboxRules, serverSimulation, simulatedIso, lang, simMode, localSimulatedAvailability]);
 
   const simulatedCalendars = useMemo<CalendarSummaryItem[]>(() => {
-    if (serverSimulation && serverSimulation.iso === simulatedIso && serverSimulation.calendars) {
+    if (!hasSandboxRules && serverSimulation && serverSimulation.iso === simulatedIso && serverSimulation.calendars) {
       return serverSimulation.calendars;
     }
     return calendars;
-  }, [serverSimulation, simulatedIso, calendars]);
+  }, [hasSandboxRules, serverSimulation, simulatedIso, calendars]);
 
   // Simulation day analysis info
   const simulatedParts = useMemo(() => {
@@ -221,25 +346,39 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
   }, [simulatedParts]);
 
   const activeClosure = useMemo(
-    () => getClosureForDate(simulatedDateStr, schedule),
-    [simulatedDateStr, schedule]
+    () => getClosureForDate(simulatedDateStr, effectiveSchedule),
+    [simulatedDateStr, effectiveSchedule]
   );
 
   const firstUpcomingClosure = useMemo(() => {
-    const upcoming = getUpcomingClosures(new Date(), schedule, timezone, 365);
+    const upcoming = getUpcomingClosures(new Date(), effectiveSchedule, timezone, 365);
     if (upcoming.length > 0) return upcoming[0];
-    const configured = schedule.closures?.[0];
+    const configured = effectiveSchedule.closures?.[0];
     if (!configured?.startDate) return null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(configured.startDate)) {
       return { startDate: configured.startDate, label: configured.label || 'Fermeture' };
     }
     return null;
-  }, [schedule, timezone]);
+  }, [effectiveSchedule, timezone]);
 
-  const daySchedule = schedule.days[simulatedParts.dayOfWeek];
+  const firstUpcomingOpening = useMemo(() => {
+    const upcoming = getUpcomingOpenings(new Date(), effectiveSchedule, timezone, 365);
+    if (upcoming.length > 0) return upcoming[0];
+    const configured = effectiveSchedule.openings?.[0];
+    if (!configured?.startDate) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(configured.startDate)) {
+      return { startDate: configured.startDate, label: configured.label || 'Ouverture exceptionnelle' };
+    }
+    return null;
+  }, [effectiveSchedule, timezone]);
+
+  const daySchedule = useMemo(
+    () => getEffectiveDaySchedule(simulatedDateStr, effectiveSchedule),
+    [simulatedDateStr, effectiveSchedule]
+  );
   const dayLunchBreak = useMemo(
-    () => getEffectiveLunchBreak(schedule, simulatedParts.dayOfWeek),
-    [schedule, simulatedParts.dayOfWeek]
+    () => getEffectiveLunchBreak(effectiveSchedule, simulatedParts.dayOfWeek),
+    [effectiveSchedule, simulatedParts.dayOfWeek]
   );
   const dayNames = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
   const currentDayName = dayNames[simulatedParts.dayOfWeek];
@@ -253,10 +392,111 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
       dateStr,
       timezone,
       firstUpcomingClosure?.startDate,
-      schedule
+      effectiveSchedule,
+      firstUpcomingOpening?.startDate
     );
     setDateStr(next.dateStr);
     setTimeStr(next.timeStr);
+  };
+
+  const handleSelectSandboxTab = (tab: SandboxRuleTab) => {
+    setSandboxTab(tab);
+    setSandboxError(null);
+    if (tab === 'opening') {
+      setDraftStartTime('08:30');
+      setDraftEndTime('17:30');
+    } else if (tab === 'event') {
+      setDraftStartTime('10:00');
+      setDraftEndTime('11:00');
+    }
+  };
+
+  const handleJumpToSimulationDate = (targetDate: string, targetTime: string = '10:00') => {
+    hasUserChangedDateTimeRef.current = true;
+    setDateStr(targetDate);
+    setTimeStr(targetTime);
+  };
+
+  const handleAddSandboxItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSandboxError(null);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draftDate)) {
+      setSandboxError('Veuillez choisir une date valide.');
+      return;
+    }
+
+    if (sandboxTab === 'opening') {
+      if (draftStartTime >= draftEndTime) {
+        setSandboxError('L’heure de début doit précéder l’heure de fin.');
+        return;
+      }
+      const nextOpening: OpeningPeriod = {
+        startDate: draftDate,
+        start: draftStartTime,
+        end: draftEndTime,
+        label: draftLabel.trim() || 'Travail exceptionnel',
+      };
+      setSandboxOpenings(prev => [...prev, nextOpening]);
+      setDraftLabel('');
+      handleJumpToSimulationDate(draftDate, '10:00');
+      return;
+    }
+
+    if (sandboxTab === 'closure') {
+      const nextClosure: ClosurePeriod = {
+        startDate: draftDate,
+        type: draftClosureType,
+        label: draftLabel.trim() || (draftClosureType === 'holiday' ? 'Jour férié' : 'Congé exceptionnel'),
+      };
+      setSandboxClosures(prev => [...prev, nextClosure]);
+      setDraftLabel('');
+      handleJumpToSimulationDate(draftDate, '10:00');
+      return;
+    }
+
+    if (!draftEventAllDay && draftStartTime >= draftEndTime) {
+      setSandboxError('L’heure de début de la réunion doit précéder l’heure de fin.');
+      return;
+    }
+
+    const newEvent: SandboxTestEvent = {
+      id: `sandbox-evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dateStr: draftDate,
+      startTime: draftStartTime,
+      endTime: draftEndTime,
+      isAllDay: draftEventAllDay,
+      title: draftLabel.trim() || (draftEventAllDay ? 'Journée bloquée (test)' : 'Réunion de test'),
+      calendarLabel: draftEventCalendar.trim() || undefined,
+    };
+    setSandboxEvents(prev => [...prev, newEvent]);
+    setDraftLabel('');
+
+    if (draftEventAllDay) {
+      handleJumpToSimulationDate(draftDate, '10:00');
+    } else {
+      // Jump cleanly inside the meeting window so BUSY priority is immediately visible
+      const [sh, sm] = draftStartTime.split(':').map(Number);
+      const [eh, em] = draftEndTime.split(':').map(Number);
+      const midMins = Math.floor(((sh * 60 + sm) + (eh * 60 + em)) / 2);
+      const mh = String(Math.floor(midMins / 60)).padStart(2, '0');
+      const mm = String(midMins % 60).padStart(2, '0');
+      handleJumpToSimulationDate(draftDate, `${mh}:${mm}`);
+    }
+  };
+
+  const sandboxEnvSnippet = useMemo(() => {
+    if (sandboxOpenings.length === 0 && sandboxClosures.length === 0) return '';
+    const { lines } = convertScheduleToGranularEnv(scheduleWithSandboxRules, timezone);
+    return lines
+      .filter(l => l.startsWith('SCHEDULE_OPENINGS=') || l.startsWith('SCHEDULE_CLOSURES='))
+      .join('\n');
+  }, [scheduleWithSandboxRules, timezone, sandboxOpenings.length, sandboxClosures.length]);
+
+  const handleCopySandboxEnv = async () => {
+    if (!sandboxEnvSnippet) return;
+    await copyTextToClipboard(sandboxEnvSnippet);
+    setCopiedSandboxEnv(true);
+    setTimeout(() => setCopiedSandboxEnv(false), 2000);
   };
 
   // SVGs for the 4 variants
@@ -264,6 +504,7 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
     const opts = {
       theme,
       lang,
+      mode: simMode,
       name: profile.name || DEFAULT_PROFILE.name,
       role: profile.role || DEFAULT_PROFILE.role,
       company: profile.company || DEFAULT_PROFILE.company,
@@ -271,6 +512,7 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
 
     const todayCount = Math.max(0, Math.floor(simulatedAvailability.todayAppointmentsCount ?? 0));
     const hasTodayRdvs = todayCount > 0;
+    const isShopSim = simMode === 'shop';
 
     const pillSvg = renderBadgeSvg(simulatedAvailability, { ...opts, style: 'pill' });
     const signatureSvg = renderBadgeSvg(simulatedAvailability, { ...opts, style: 'signature' });
@@ -283,7 +525,9 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
         title: '1. Pill Moderne',
         badgeType: hasTodayRdvs ? 'Capsule 3 Lignes' : 'Capsule 2 Lignes',
         dimensions: hasTodayRdvs ? '400 × 70 px' : '400 × 54 px',
-        description: 'Format capsule fluide affichant le statut, l\'horaire et le nombre de RDV du jour si > 0.',
+        description: isShopSim
+          ? "Format capsule fluide affichant le statut, l'horaire et le nombre de réservations du jour si > 0."
+          : "Format capsule fluide affichant le statut, l'horaire et le nombre de RDV du jour si > 0.",
         svg: pillSvg,
       },
       {
@@ -305,13 +549,25 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
       {
         id: 'dot' as BadgeStyle,
         title: '4. Point Minimaliste',
-        badgeType: hasTodayRdvs ? 'Pastille + Compteur RDV' : 'Pastille Discrète',
-        dimensions: hasTodayRdvs ? (todayCount >= 10 ? '44 × 38 px' : '42 × 38 px') : '36 × 36 px',
-        description: 'Point indicateur pulsant avec pastille affichant le nombre de RDV prévus le jour-même.',
+        badgeType: hasTodayRdvs
+          ? isShopSim
+            ? 'Pastille + Compteur rés.'
+            : 'Pastille + Compteur RDV'
+          : 'Pastille Discrète',
+        dimensions: hasTodayRdvs
+          ? todayCount >= 100
+            ? '46 × 38 px'
+            : todayCount >= 10
+            ? '44 × 38 px'
+            : '42 × 38 px'
+          : '36 × 36 px',
+        description: isShopSim
+          ? 'Point indicateur pulsant avec pastille affichant le nombre de réservations prévues le jour-même.'
+          : 'Point indicateur pulsant avec pastille affichant le nombre de RDV prévus le jour-même.',
         svg: dotSvg,
       },
     ];
-  }, [simulatedAvailability, theme, lang, profile]);
+  }, [simulatedAvailability, theme, lang, profile, simMode]);
 
   const handleCopySvg = async (styleId: string, svg: string) => {
     await copyTextToClipboard(svg);
@@ -353,7 +609,9 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
               Simulateur de Disponibilité
             </h1>
             <p className="text-indigo-100/90 text-sm sm:text-base leading-relaxed">
-              Testez n'importe quel jour ou heure de la semaine pour observer comment vos badges réagiront automatiquement (réunions d'agenda prioritaires, heures de bureau, pause déjeuner, soirées, week-ends).
+              {simMode === 'shop'
+                ? "Testez n'importe quel jour ou heure de la semaine pour observer comment vos badges réagiront automatiquement (réservations d'agenda prioritaires, heures d'ouverture, pause déjeuner, soirées, week-ends)."
+                : "Testez n'importe quel jour ou heure de la semaine pour observer comment vos badges réagiront automatiquement (réunions d'agenda prioritaires, heures de bureau, pause déjeuner, soirées, week-ends)."}
             </p>
           </div>
 
@@ -457,6 +715,7 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
               type="date"
               value={dateStr}
               onChange={e => {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) return;
                 hasUserChangedDateTimeRef.current = true;
                 setDateStr(e.target.value);
               }}
@@ -474,6 +733,7 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
               type="time"
               value={timeStr}
               onChange={e => {
+                if (!/^\d{2}:\d{2}$/.test(e.target.value)) return;
                 hasUserChangedDateTimeRef.current = true;
                 setTimeStr(e.target.value);
               }}
@@ -518,11 +778,22 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
                 type="button"
                 onClick={() => applyPreset('weekend')}
                 className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-700 dark:hover:text-indigo-300 text-slate-700 dark:text-slate-200 rounded-lg transition-colors cursor-pointer"
-                title="Samedi 14h30 : Week-end"
+                title={simMode === 'shop' ? 'Samedi 14h30 : Week-end / Boutique' : 'Samedi 14h30 : Week-end'}
               >
                 <CalendarDays className="w-3 h-3 text-purple-600 dark:text-purple-400" />
                 <span>Week-end</span>
               </button>
+              {firstUpcomingOpening && (
+                <button
+                  type="button"
+                  onClick={() => applyPreset('opening')}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 rounded-lg transition-colors cursor-pointer"
+                  title={`Tester l'ouverture exceptionnelle : ${firstUpcomingOpening.label} (${firstUpcomingOpening.startDate})`}
+                >
+                  <CalendarCheck2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  <span>Ouverture excep.</span>
+                </button>
+              )}
               {firstUpcomingClosure && (
                 <button
                   type="button"
@@ -577,13 +848,353 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
         </div>
       </div>
 
+      {/* Sandbox: Temporary Date Exceptions & Test Meetings */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-xs space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <FlaskConical className="w-4.5 h-4.5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Bac à sable : exceptions de dates &amp; réunions de test
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Simulez un jour travaillé exceptionnel, un jour off ou un événement d’agenda (y compris avec les balises <code className="font-mono">[Travail]</code> / <code className="font-mono">[Congés]</code> / <code className="font-mono">[Off]</code>) sans modifier votre serveur. Les réunions réelles gardent toujours la priorité au 1er plan.
+              </p>
+            </div>
+          </div>
+
+          {hasSandboxRules && (
+            <button
+              type="button"
+              onClick={() => {
+                setSandboxOpenings([]);
+                setSandboxClosures([]);
+                setSandboxEvents([]);
+                setSandboxError(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/50 text-slate-700 dark:text-slate-200 hover:text-red-700 dark:hover:text-red-300 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Tout effacer</span>
+            </button>
+          )}
+        </div>
+
+        {envCalendars.some(c => c.ok && c.looksFreeBusyOnly) && (
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 leading-relaxed">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                <strong>Agenda sans titres visibles (« Disponible / Occupé » uniquement) :</strong> votre flux iCal masque les libellés <code className="font-mono font-semibold">[Travail]</code> et <code className="font-mono font-semibold">[Off]</code>. Activez <strong>« Peut afficher les titres / tous les détails »</strong> sur Outlook (ou l’<strong>Adresse secrète iCal</strong> sur Google), ou utilisez sur Outlook les statuts <strong>« Travaille ailleurs »</strong> (ouvrir un jour off) et <strong>« Absent(e) du bureau »</strong> (jour de congé).
+              </span>
+            </div>
+            {onRefreshEnvCalendar && (
+              <button
+                type="button"
+                onClick={() => void onRefreshEnvCalendar()}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white shrink-0 self-start sm:self-auto cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? 'Synchro...' : 'Actualiser'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Rule type tabs */}
+        <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl w-fit">
+          <button
+            type="button"
+            onClick={() => handleSelectSandboxTab('opening')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              sandboxTab === 'opening'
+                ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <CalendarCheck2 className="w-3.5 h-3.5" />
+            <span>Jour travaillé exceptionnel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectSandboxTab('closure')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              sandboxTab === 'closure'
+                ? 'bg-white dark:bg-slate-700 text-violet-700 dark:text-violet-300 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <CalendarOff className="w-3.5 h-3.5" />
+            <span>Fermeture / congé</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectSandboxTab('event')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              sandboxTab === 'event'
+                ? 'bg-white dark:bg-slate-700 text-red-700 dark:text-red-300 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <CalendarPlus className="w-3.5 h-3.5" />
+            <span>Réunion / événement (1er plan)</span>
+          </button>
+        </div>
+
+        {/* Add form */}
+        <form onSubmit={handleAddSandboxItem} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div className="sm:col-span-3 space-y-1">
+            <label htmlFor="sandbox-date" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+              Date
+            </label>
+            <input
+              id="sandbox-date"
+              type="date"
+              value={draftDate}
+              onChange={e => {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) return;
+                hasUserChangedDraftDateRef.current = true;
+                setDraftDate(e.target.value);
+              }}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 tabular-nums"
+            />
+          </div>
+
+          {sandboxTab === 'closure' ? (
+            <div className="sm:col-span-3 space-y-1">
+              <label htmlFor="sandbox-closure-type" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+                Type
+              </label>
+              <select
+                id="sandbox-closure-type"
+                value={draftClosureType}
+                onChange={e => setDraftClosureType(e.target.value === 'holiday' ? 'holiday' : 'vacation')}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100"
+              >
+                <option value="vacation">Congé / Absence</option>
+                <option value="holiday">Jour férié</option>
+              </select>
+            </div>
+          ) : (
+            <div className="sm:col-span-4 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {sandboxTab === 'opening' ? 'Horaires d’ouverture' : 'Plage horaire'}
+                </span>
+                {sandboxTab === 'event' && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftEventAllDay}
+                      onChange={e => setDraftEventAllDay(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600"
+                    />
+                    <span>Journée entière</span>
+                  </label>
+                )}
+              </div>
+              {sandboxTab === 'event' && draftEventAllDay ? (
+                <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+                  Occupe toute la journée travaillée
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    aria-label="Heure de début"
+                    type="time"
+                    value={draftStartTime}
+                    onChange={e => setDraftStartTime(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 tabular-nums"
+                  />
+                  <span className="text-xs text-slate-400">→</span>
+                  <input
+                    aria-label="Heure de fin"
+                    type="time"
+                    value={draftEndTime}
+                    onChange={e => setDraftEndTime(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 tabular-nums"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className={`${sandboxTab === 'closure' ? 'sm:col-span-4' : 'sm:col-span-3'} space-y-1`}>
+            <label htmlFor="sandbox-label" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+              Libellé (optionnel)
+            </label>
+            <input
+              id="sandbox-label"
+              type="text"
+              value={draftLabel}
+              onChange={e => setDraftLabel(e.target.value)}
+              placeholder={
+                sandboxTab === 'opening'
+                  ? 'Ex : Travail exceptionnel'
+                  : sandboxTab === 'closure'
+                  ? 'Ex : Jour off exceptionnel'
+                  : 'Ex : Point client ou [Travail] / [Congés]'
+              }
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-2xs cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Ajouter</span>
+            </button>
+          </div>
+        </form>
+
+        {sandboxError && (
+          <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+            {sandboxError}
+          </p>
+        )}
+
+        {/* Active sandbox rules list */}
+        {hasSandboxRules && (
+          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap gap-2">
+              {sandboxOpenings.map((item, idx) => (
+                <div
+                  key={`sb-open-${item.startDate}-${idx}`}
+                  className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-xs text-emerald-900 dark:text-emerald-200"
+                >
+                  <CalendarCheck2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="font-mono font-semibold tabular-nums">{item.startDate}</span>
+                  {item.start && item.end && (
+                    <span className="font-mono text-[11px] opacity-85">
+                      ({item.start.replace(':', 'h')}–{item.end.replace(':', 'h')})
+                    </span>
+                  )}
+                  <span className="font-medium">{item.label || 'Travail exceptionnel'}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToSimulationDate(item.startDate, '10:00')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700 text-[11px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                    title="Positionner le simulateur sur ce jour"
+                  >
+                    <Play className="w-2.5 h-2.5" />
+                    <span>Tester</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSandboxOpenings(prev => prev.filter((_, i) => i !== idx))}
+                    aria-label="Supprimer cette ouverture"
+                    className="p-1 rounded-md text-emerald-700/70 dark:text-emerald-300/70 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+
+              {sandboxClosures.map((item, idx) => (
+                <div
+                  key={`sb-close-${item.startDate}-${idx}`}
+                  className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800/70 text-xs text-violet-900 dark:text-violet-200"
+                >
+                  <CalendarOff className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                  <span className="font-mono font-semibold tabular-nums">{item.startDate}</span>
+                  <span className="font-medium">{item.label || 'Jour off'}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToSimulationDate(item.startDate, '10:00')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-700 text-[11px] font-semibold hover:bg-violet-100 dark:hover:bg-violet-900/60 cursor-pointer"
+                    title="Positionner le simulateur sur ce jour"
+                  >
+                    <Play className="w-2.5 h-2.5" />
+                    <span>Tester</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSandboxClosures(prev => prev.filter((_, i) => i !== idx))}
+                    aria-label="Supprimer cette fermeture"
+                    className="p-1 rounded-md text-violet-700/70 dark:text-violet-300/70 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+
+              {sandboxEvents.map(item => (
+                <div
+                  key={item.id}
+                  className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 text-xs text-red-900 dark:text-red-200"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                  <span className="font-mono font-semibold tabular-nums">{item.dateStr}</span>
+                  <span className="font-mono text-[11px] opacity-85">
+                    {item.isAllDay ? 'Journée entière' : `${item.startTime.replace(':', 'h')}–${item.endTime.replace(':', 'h')}`}
+                  </span>
+                  <span className="font-medium">{item.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToSimulationDate(item.dateStr, item.isAllDay ? '10:00' : item.startTime)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-700 text-[11px] font-semibold hover:bg-red-100 dark:hover:bg-red-900/60 cursor-pointer"
+                    title="Positionner le simulateur sur cet événement"
+                  >
+                    <Play className="w-2.5 h-2.5" />
+                    <span>Tester</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSandboxEvents(prev => prev.filter(e => e.id !== item.id))}
+                    aria-label="Supprimer cet événement de test"
+                    className="p-1 rounded-md text-red-700/70 dark:text-red-300/70 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {sandboxEnvSnippet && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Variables <code className="font-mono">.env</code> correspondantes (pour appliquer définitivement après vos tests) :
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopySandboxEnv}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  >
+                    {copiedSandboxEnv ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedSandboxEnv ? 'Copié !' : 'Copier pour .env'}</span>
+                  </button>
+                </div>
+                <pre className="text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-pre-wrap break-all">
+                  {sandboxEnvSnippet}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Status Diagnostic Card */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
           <div className="space-y-1">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              Résultat du calcul automatique
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Résultat du calcul automatique
+              </span>
+              {hasSandboxRules && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                  <FlaskConical className="w-3 h-3" />
+                  Mode bac à sable actif
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               <span className="relative flex h-3.5 w-3.5">
                 <span
@@ -606,11 +1217,23 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
               Sous-titre affiché : <strong className="text-slate-800 dark:text-slate-100">{simulatedAvailability.subtitle}</strong>
               {' • '}
               <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                {(simulatedAvailability.todayAppointmentsCount ?? 0) > 0
-                  ? (simulatedAvailability.todayAllDayAppointmentsCount ?? 0) > 0
-                    ? `${simulatedAvailability.todayAppointmentsCount} RDV (${simulatedAvailability.todayAllDayAppointmentsCount === simulatedAvailability.todayAppointmentsCount ? 'journée entière' : 'dont journée entière'} • badges en 3 lignes + pastille)`
-                    : `${simulatedAvailability.todayAppointmentsCount} RDV ce jour (badges en 3 lignes + pastille)`
-                  : '0 RDV ce jour (badges compacts à 2 lignes)'}
+                {(() => {
+                  const count = simulatedAvailability.todayAppointmentsCount ?? 0;
+                  const allDay = simulatedAvailability.todayAllDayAppointmentsCount ?? 0;
+                  const isShopSim = simMode === 'shop';
+                  if (count <= 0) {
+                    return isShopSim
+                      ? '0 réservation ce jour (badges compacts à 2 lignes)'
+                      : '0 RDV ce jour (badges compacts à 2 lignes)';
+                  }
+                  const noun = isShopSim
+                    ? `réservation${count > 1 ? 's' : ''}`
+                    : 'RDV';
+                  if (allDay > 0) {
+                    return `${count} ${noun} (${allDay === count ? 'journée entière' : 'dont journée entière'} • badges en 3 lignes + pastille)`;
+                  }
+                  return `${count} ${noun} ce jour (badges en 3 lignes + pastille)`;
+                })()}
               </span>
             </p>
             {simulatedCalendars.length > 1 && (
@@ -648,15 +1271,17 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
         {/* Explain Rule Matrix */}
         <div
           className={`grid grid-cols-1 gap-3 text-xs ${
-            (schedule.bufferMinutes || 0) > 0 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
+            (effectiveSchedule.bufferMinutes || 0) > 0 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
           }`}
         >
           <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1">
             <span className="text-slate-400 dark:text-slate-400 block font-medium">1. Horaires du jour ({currentDayName})</span>
             <span className="font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
               {activeClosure
-                ? `${getOffDayLabel(simMode, 'fr')} — ${activeClosure.label || (activeClosure.type === 'vacation' ? 'Congés' : 'Jour férié')}`
-                : daySchedule?.enabled
+                ? `${getOffDayLabel(simMode, 'fr')} — ${activeClosure.label || (activeClosure.type === 'vacation' ? 'Congés' : 'Jour férié')}${activeClosure.fromCalendar ? ' (via agenda)' : ''}`
+                : daySchedule.opening
+                ? `${daySchedule.start} - ${daySchedule.end} (${daySchedule.opening.label || 'Ouverture excep.'}${daySchedule.opening.fromCalendar ? ' • via agenda' : ''})`
+                : daySchedule.enabled
                 ? `${daySchedule.start} - ${daySchedule.end}`
                 : simMode === 'shop'
                 ? getOffDayLabel('shop', 'fr')
@@ -685,13 +1310,13 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
                 : '✗ Non (En dehors des horaires)'}
             </span>
           </div>
-          {(schedule.bufferMinutes || 0) > 0 && (
+          {(effectiveSchedule.bufferMinutes || 0) > 0 && (
             <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1">
               <span className="text-slate-400 dark:text-slate-400 block font-medium">
-                4. Marge autour des RDV
+                {simMode === 'shop' ? '4. Marge entre créneaux' : '4. Marge autour des RDV'}
               </span>
               <span className="font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
-                ±{schedule.bufferMinutes} min avant / après
+                ±{effectiveSchedule.bufferMinutes} min avant / après
               </span>
             </div>
           )}

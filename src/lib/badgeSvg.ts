@@ -7,10 +7,12 @@ import {
   type AppLang,
   type AvailabilityResult,
   type CalendarSummaryItem,
+  type ProfileMode,
   DEFAULT_PROFILE,
   formatTimeShort,
   getZonedDateParts,
   normalizeAppLang,
+  normalizeProfileMode,
 } from './availability.ts';
 
 export type BadgeStyle = 'pill' | 'dot' | 'card' | 'signature';
@@ -23,6 +25,7 @@ export interface BadgeOptions {
   role?: string;
   company?: string;
   lang?: 'fr' | 'en';
+  mode?: ProfileMode;
   showSubtitle?: boolean;
 }
 
@@ -33,6 +36,7 @@ export interface BadgeTextOptions {
   timezone?: string;
   now?: Date;
   lang?: AppLang;
+  mode?: ProfileMode;
   calendars?: CalendarSummaryItem[];
 }
 
@@ -135,17 +139,31 @@ export function truncateBadgeText(text: string, maxChars: number): string {
 }
 
 /**
- * Formats the today appointments count label for the 3rd badge line
+ * Formats the today appointments / bookings count label for the 3rd badge line
  */
 export function formatTodayAppointmentsLabel(
   count: number,
   allDayCount: number = 0,
-  lang: AppLang = 'fr'
+  lang: AppLang = 'fr',
+  mode: ProfileMode = 'person'
 ): string {
   const safeCount = Math.max(0, Math.floor(count || 0));
   const safeAllDay = Math.max(0, Math.min(safeCount, Math.floor(allDayCount || 0)));
   if (safeCount <= 0) return '';
+  const isShop = mode === 'shop';
+
   if (lang === 'en') {
+    if (isShop) {
+      if (safeAllDay > 0) {
+        if (safeAllDay === safeCount) {
+          return safeCount === 1
+            ? '1 booking (all-day) today'
+            : `${safeCount} bookings (all-day) today`;
+        }
+        return `${safeCount} bookings (incl. all-day) today`;
+      }
+      return safeCount === 1 ? '1 booking today' : `${safeCount} bookings today`;
+    }
     if (safeAllDay > 0) {
       if (safeAllDay === safeCount) {
         return safeCount === 1
@@ -158,6 +176,23 @@ export function formatTodayAppointmentsLabel(
       ? '1 appointment scheduled today'
       : `${safeCount} appointments scheduled today`;
   }
+
+  if (isShop) {
+    if (safeAllDay > 0) {
+      if (safeAllDay === safeCount) {
+        return safeCount === 1
+          ? "1 réservation (journée entière) aujourd'hui"
+          : `${safeCount} réservations (journée entière) aujourd'hui`;
+      }
+      return safeCount === 1
+        ? "1 réservation (dont journée entière) aujourd'hui"
+        : `${safeCount} réservations (dont journée entière) aujourd'hui`;
+    }
+    return safeCount === 1
+      ? "1 réservation prévue aujourd'hui"
+      : `${safeCount} réservations prévues aujourd'hui`;
+  }
+
   if (safeAllDay > 0) {
     if (safeAllDay === safeCount) {
       return `${safeCount} RDV (journée entière) aujourd'hui`;
@@ -180,13 +215,14 @@ export function buildBadgeTextPayload(
   const now = options.now ?? new Date();
   const timezone = options.timezone || 'Europe/Paris';
   const lang = normalizeAppLang(options.lang, 'fr');
+  const mode = normalizeProfileMode(options.mode, 'person');
   const todayAppointmentsCount = Math.max(0, Math.floor(avail.todayAppointmentsCount ?? 0));
   const todayAllDayAppointmentsCount = Math.max(
     0,
     Math.min(todayAppointmentsCount, Math.floor(avail.todayAllDayAppointmentsCount ?? 0))
   );
 
-  const label = formatTodayAppointmentsLabel(todayAppointmentsCount, todayAllDayAppointmentsCount, lang);
+  const label = formatTodayAppointmentsLabel(todayAppointmentsCount, todayAllDayAppointmentsCount, lang, mode);
   const appointmentsLabel = label ? label : null;
   const lines = appointmentsLabel
     ? [avail.title, avail.subtitle, appointmentsLabel]
@@ -263,6 +299,7 @@ export function renderBadgeSvg(
   const style = normalizeBadgeStyle(options.style, 'pill');
   const theme = normalizeBadgeTheme(options.theme, 'light');
   const lang = normalizeAppLang(options.lang, 'fr');
+  const mode = normalizeProfileMode(options.mode, 'person');
   const isEn = lang === 'en';
   const name = options.name ?? DEFAULT_PROFILE.name;
   const role = options.role ?? DEFAULT_PROFILE.role;
@@ -304,7 +341,7 @@ export function renderBadgeSvg(
     Math.min(todayCount, Math.floor(avail.todayAllDayAppointmentsCount ?? 0))
   );
   const hasTodayRdvs = todayCount > 0;
-  const rawTodayLabel = formatTodayAppointmentsLabel(todayCount, todayAllDayCount, lang);
+  const rawTodayLabel = formatTodayAppointmentsLabel(todayCount, todayAllDayCount, lang, mode);
   const safeTodayLabel = escapeXml(truncateBadgeText(rawTodayLabel, style === 'card' ? 42 : 46));
   const accessibleTitle = escapeXml(
     rawTodayLabel

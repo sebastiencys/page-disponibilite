@@ -96,15 +96,33 @@ Définissez vos plages de travail, votre fuseau de repli et votre pause déjeune
     - Si rien n'est renseigné pour un jour (absent de `days`, ou champs vides), l'application utilise automatiquement l'horaire global.
 - **`bufferMinutes`** : Marge optionnelle (en minutes) ajoutée avant/après chaque créneau occupé de votre calendrier.
 - **`closures`** *(optionnel)* : Liste de jours fériés ou congés planifiés (`{ "startDate": "2026-12-25", "endDate": "2026-12-25", "label": "Noël", "type": "holiday", "annual": true }`). Passe automatiquement le statut en `HOLIDAY` (sans exposer d'informations sensibles) et saute la période dans le calcul de `Reprise …`.
+- **`openings`** *(optionnel)* : Liste d'ouvertures / jours de travail exceptionnels sur des jours normalement fermés (`{ "startDate": "2026-12-14", "start": "08:30", "end": "17:30", "label": "Travail exceptionnel", "annual": false }`). Les champs `start` et `end` sont optionnels (par défaut : horaires du jour configuré ou horaires habituels des jours travaillés).
 
 #### Règles de priorité & synchronisation `.ics` :
-1. **Événements du calendrier `.ics` (priorité absolue)** : Les réunions et rendez-vous issus de `CALENDAR_ICS_URL` (y compris les séries récurrentes `RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID`) priment toujours sur tout le reste :
-   - Une réunion qui chevauche la pause déjeuner affiche le statut **En réunion** (et non *Pause déjeuner*).
-   - Une réunion planifiée en dehors des horaires/jours de travail affiche également **En réunion**.
-   - Les événements « toute la journée » sont automatiquement alignés sur les horaires configurés dans `days` pour chaque jour concerné (**y compris si ce jour a `enabled: false`** : la réunion reste alors affichée dans les créneaux occupés et prioritaire sur « Hors horaires »).
-2. **Horaires de travail** : Si le jour est désactivé ou en dehors de `start`–`end`, le statut passe en **Hors horaires**.
-3. **Pause déjeuner** : Si l'heure courante entre dans la pause déjeuner effective du jour (surcharge `lunchBreak.days[jour]` ou horaire global), le statut passe en **Pause déjeuner**.
-4. **Disponible & Reprise intelligente** : Sinon, le badge passe au vert (**Disponible**). Lorsqu'un événement toute la journée ou une plage hors horaires bloque la reprise, l'indication **Reprise …** saute automatiquement les jours fériés/off et les journées entièrement occupées pour afficher le vrai moment de disponibilité suivante.
+1. **Événements du calendrier `.ics` (priorité absolue au 1er plan)** : Les réunions et rendez-vous issus de `CALENDAR_ICS_URL` (y compris les séries récurrentes `RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID`) priment toujours sur tout le reste (y compris sur les ouvertures exceptionnelles et les congés) :
+   - Une réunion qui chevauche la pause déjeuner affiche le statut **En réunion / Occupé** (et non *Pause déjeuner*).
+   - Une réunion planifiée en dehors des horaires/jours de travail — ou pendant un jour férié / congé — affiche également **En réunion / Occupé**.
+   - Les événements « toute la journée » bloquants (« Occupé ») sont automatiquement alignés sur les horaires configurés dans `days` pour chaque jour concerné (**y compris si ce jour a `enabled: false`** : la journée reste alors occupée et prioritaire sur « Hors horaires »).
+2. **Fermetures & congés (`closures` / balises d'agenda)** : Si aucune réunion n'est en cours à l'instant T, une fermeture active passe le statut en **`HOLIDAY`** (*En congés* ou *Jour férié*) et la date est sautée dans le calcul de `Reprise …`.
+3. **Horaires de travail & ouvertures exceptionnelles (`days` + `openings`)** : Si le jour correspond à une ouverture exceptionnelle (`openings` ou balise agenda `[Travail]`/`[Ouvert]`), il devient actif selon sa plage horaire ; sinon, les jours désactivés ou plages en dehors de `start`–`end` passent en **Hors horaires**.
+4. **Pause déjeuner** : Si l'heure courante entre dans la pause déjeuner effective du jour (surcharge `lunchBreak.days[jour]` ou horaire global), le statut passe en **Pause déjeuner**.
+5. **Disponible & Reprise intelligente** : Sinon, le badge passe au vert (**Disponible**). Lorsqu'un événement toute la journée ou une plage hors horaires bloque la reprise, l'indication **Reprise …** saute automatiquement les jours fériés/congés, les jours off et les journées entièrement occupées pour afficher le vrai moment de disponibilité suivante (en incluant les éventuels jours d'ouverture exceptionnelle).
+
+#### Pilotage direct des jours exceptionnels depuis votre agenda (sans éditer `.env`) :
+Vous pouvez déclarer des journées travaillées exceptionnelles ou des congés directement en créant un événement dans votre agenda synchronisé (Google Calendar, Outlook, Apple Calendar — y compris en événement récurrent), sans toucher aux variables d'environnement :
+
+- **Travail / ouverture exceptionnelle** (ex. travailler exceptionnellement un lundi habituellement off) :
+  - Titres reconnus *(insensible à la casse et aux accents)* : `[Travail]`, `[Ouvert]`, `[Travail exceptionnel]`, `[Ouverture exceptionnelle]`, `[Jour travaillé]`, `[Open]`, `[Work]`, `[DispoLive: Travail]`, `[DispoLive: Ouvert]`, `DispoLive: Travail`, `DispoLive: Ouvert`, `#DispoLive-Travail`, `#DispoLive-Ouvert`.
+  - **Événement horaire** (ex. `08:30 → 17:30`) : ouvre précisément cette plage horaire pour la date concernée.
+  - **Événement journée entière** : active la journée avec vos horaires habituels.
+  - 💡 **Astuce** : placez cet événement en statut **« Libre / Disponible »** dans votre agenda afin de ne pas bloquer votre prise de rendez-vous (le statut « Occupé » reste également reconnu). Vos vraies réunions planifiées ce jour-là gardent toujours la priorité au 1er plan et incrémentent seules le compteur de RDV.
+- **Congé / fermeture / jour férié exceptionnel** :
+  - Titres reconnus en **journée entière** *(ou événement ≥ 6 h)* : `[Congés]`, `[Congé]`, `[Off]`, `[Repos]`, `[Fermé]`, `[Fermeture]`, `[Vacances]`, `[Férié]`, `[Jour férié]`, `[Closed]`, `[Holiday]`, `[Vacation]`, `[DispoLive: Congés]`, `[DispoLive: Off]`, `[DispoLive: Fermé]`, `[DispoLive: Repos]`, `[DispoLive: Férié]`, `DispoLive: Off`, `#DispoLive-Off`, `#DispoLive-Conges`.
+  - Passe la journée en statut **`HOLIDAY`** (*En congés* ou *Jour férié*) sans compter comme un RDV. *(Un simple événement journée entière « Occupé » sans balise fonctionne aussi en affichant « En réunion / Occupé » jusqu'à la reprise.)*
+  - Si un événement `[Off]` / `[Congés]` dure **moins de 6 h** (ex. `14:00 → 16:00`), seule cette plage est bloquée en mode **Occupé** sans fermer le reste de la journée.
+- **Confidentialité & anti-faux-positifs** :
+  - Seules ces balises explicites (`[...]`, `DispoLive: ...`, `#DispoLive-...`) sont interprétées : des titres ordinaires comme *« Réunion de travail »* ou *« Congés Jean »* ne déclenchent rien.
+  - **Aucune note ou texte supplémentaire du titre n'est jamais exposé publiquement** : seul un libellé générique anonymisé (*Travail exceptionnel*, *Ouverture exceptionnelle*, *En congés*, *Jour férié*) est utilisé.
 
 ---
 
@@ -139,8 +157,9 @@ Consultez l'onglet **Générateur de Signature** et **Guide & Astuces** directem
 
 Un onglet dédié **Simulateur** (ou accessible via `?view=simulator`) permet de choisir n'importe quelle date et heure pour observer en direct le comportement des 4 variantes de badge avec les vraies données du calendrier `.ics` et les pauses déjeuner par jour :
 - **Sélecteur de date et heure** avec curseur interactif 24h.
-- **Raccourcis en 1 clic** (Matinée de travail, Pause déjeuner, Soirée/Nuit, Week-end, Lundi matin, Maintenant).
-- **Prévisualisation instantanée des 4 variantes** (Pill, Signature Complète, Carte Compacte, Point Minimaliste) avec bascule thème clair / sombre.
+- **Raccourcis en 1 clic** (Matinée de travail, Pause déjeuner, Soirée/Nuit, Week-end, Ouverture excep., Férié / Congés, Maintenant).
+- **Bac à sable interactif** : ajoutez temporairement des ouvertures exceptionnelles, des jours de congé ou des réunions de test (y compris avec les balises d'agenda `[Travail]`, `[Congés]`, `[Off]`) pour vérifier instantanément le calcul et la priorité des réunions au 1er plan, avec export direct des variables `.env` correspondantes.
+- **Prévisualisation instantanée des 4 variantes** (Pill, Signature Complète, Carte Compacte, Point Minimaliste) avec bascule thème clair / sombre / transparent.
 - **Support API `?time=ISO_DATE`** : permet de générer des badges PNG, SVG ou JSON pour un instant T spécifique.
 
 ---
@@ -284,3 +303,4 @@ Définissez vos variables dans `.env` en local (ou dans les **Environment Variab
   - **Surcharges par jour** *(suffixes `_MON`/`_LUN`/`_1`, `_TUE`/`_MAR`/`_2`, `_WED`/`_MER`/`_3`, `_THU`/`_JEU`/`_4`, `_FRI`/`_VEN`/`_5`, `_SAT`/`_SAM`/`_6`, `_SUN`/`_DIM`/`_0`)* : `SCHEDULE_HOURS_FRI="09:00-13:00"` *(ou `"off"` / `"repos"` pour fermer)*, `SCHEDULE_START_MON`, `SCHEDULE_END_MON`, `SCHEDULE_DAY_SAT="true"`.
   - **Pause déjeuner globale & par jour** : `SCHEDULE_LUNCH_HOURS` *(ou `"off"`)*, `SCHEDULE_LUNCH_START`, `SCHEDULE_LUNCH_END`, `SCHEDULE_LUNCH_LABEL`, `SCHEDULE_LUNCH_ENABLED`, et leurs équivalents suffixés (`SCHEDULE_LUNCH_HOURS_THU="12:00-12:30"`, `SCHEDULE_LUNCH_ENABLED_WED="false"`, `SCHEDULE_LUNCH_START_FRI`, `SCHEDULE_LUNCH_END_FRI`, `SCHEDULE_LUNCH_LABEL_FRI`).
   - **Fermetures & jours fériés (`SCHEDULE_CLOSURES`)** : accepte soit un tableau JSON `[...]`, soit la syntaxe compacte séparée par `;` : `"12-25|Noël|annual; 2026-08-01..2026-08-15|Congés d'été|vacation"` *(ou `"none"`/`"[]"` pour effacer)*.
+  - **Ouvertures exceptionnelles (`SCHEDULE_OPENINGS`)** : permet de travailler exceptionnellement une date ou plage de dates normalement fermée ; accepte un tableau JSON `[...]` ou la syntaxe compacte séparée par `;` : `"2026-12-14|08:30-17:30|Travail exceptionnel"` *(heures et label optionnels, `"annual"` pour une récurrence annuelle, ou `"none"`/`"[]"` pour effacer)*. *(Alternative sans `.env` : créez un événement `[Travail]` / `[Congés]` directement dans votre agenda iCal.)*

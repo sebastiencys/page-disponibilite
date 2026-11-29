@@ -448,6 +448,63 @@ test('dark and transparent-dark themes use high-contrast slate ink on OFF_HOURS 
   }
 });
 
+test('renderBadgeSvg and buildBadgeTextPayload use booking vocabulary in shop mode (FR & EN)', () => {
+  const now = new Date('2026-11-09T10:15:00+01:00');
+  const shopEvents = [
+    {
+      id: 'booking-1',
+      title: 'Client booking',
+      start: '2026-11-09T14:00:00+01:00',
+      end: '2026-11-09T15:00:00+01:00',
+      isBusy: true,
+    },
+  ];
+
+  const availShopFr = calculateAvailability(
+    now,
+    TEST_SCHEDULE,
+    shopEvents,
+    undefined,
+    'Europe/Paris',
+    'fr',
+    'shop'
+  );
+  const pillShopFr = renderBadgeSvg(availShopFr, { style: 'pill', lang: 'fr', mode: 'shop' });
+  assert.ok(pillShopFr.includes('Ouvert'));
+  assert.ok(pillShopFr.includes("1 réservation prévue aujourd&apos;hui"));
+
+  const payloadShopMixedFr = buildBadgeTextPayload(
+    { ...availShopFr, todayAppointmentsCount: 2, todayAllDayAppointmentsCount: 1 },
+    { timezone: 'Europe/Paris', now, lang: 'fr', mode: 'shop' }
+  );
+  assert.equal(
+    payloadShopMixedFr.appointmentsLabel,
+    "2 réservations (dont journée entière) aujourd'hui"
+  );
+
+  const availShopEn = calculateAvailability(
+    now,
+    TEST_SCHEDULE,
+    shopEvents,
+    undefined,
+    'Europe/Paris',
+    'en',
+    'shop'
+  );
+  const svgShopEn = renderBadgeSvg(availShopEn, { style: 'card', lang: 'en', mode: 'shop' });
+  assert.ok(svgShopEn.includes('Open'));
+  assert.ok(svgShopEn.includes('1 booking today'));
+
+  const payloadShopEn = buildBadgeTextPayload(availShopEn, {
+    timezone: 'Europe/Paris',
+    now,
+    lang: 'en',
+    mode: 'shop',
+  });
+  assert.equal(payloadShopEn.appointmentsLabel, '1 booking today');
+});
+
+
 
 
 

@@ -9,6 +9,7 @@
     }
   },
   "rewrites": [
+    { "source": "/badge", "destination": "/api/badge" },
     { "source": "/badge.png", "destination": "/api/badge?format=png" },
     { "source": "/badge.svg", "destination": "/api/badge?format=svg" },
     { "source": "/badge.json", "destination": "/api/badge?format=json" },
@@ -16,9 +17,9 @@
     { "source": "/api/badge.svg", "destination": "/api/badge?format=svg" },
     { "source": "/api/badge.json", "destination": "/api/badge?format=json" },
     { "source": "/api/status", "destination": "/api/status" },
+    { "source": "/api/calendar-info", "destination": "/api/calendar-info" },
     { "source": "/api/calendar-refresh", "destination": "/api/calendar-refresh" },
     { "source": "/api/health", "destination": "/api/health" },
-    { "source": "/api/sync", "destination": "/api/sync" },
     { "source": "/api/fetch-ics", "destination": "/api/fetch-ics" },
     { "source": "/api/studio-auth", "destination": "/api/studio-auth" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }

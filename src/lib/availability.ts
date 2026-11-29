@@ -84,6 +84,17 @@ export interface ClosurePeriod {
   label?: string;    // e.g. "Jour férié", "Congés d'été"
   type?: 'holiday' | 'vacation';
   annual?: boolean;
+  fromCalendar?: boolean; // true when derived automatically from a synced calendar event
+}
+
+export interface OpeningPeriod {
+  startDate: string; // "YYYY-MM-DD" (or "MM-DD" with annual: true)
+  endDate?: string;  // inclusive "YYYY-MM-DD" (or "MM-DD"); defaults to startDate
+  start?: string;    // Optional "HH:mm" e.g. "08:30"
+  end?: string;      // Optional "HH:mm" e.g. "17:30"
+  label?: string;    // e.g. "Travail exceptionnel"
+  annual?: boolean;
+  fromCalendar?: boolean; // true when derived automatically from a synced calendar event
 }
 
 export interface ScheduleConfig {
@@ -92,6 +103,7 @@ export interface ScheduleConfig {
   lunchBreak: BreakSchedule;
   bufferMinutes: number; // buffer before/after meetings
   closures?: ClosurePeriod[];
+  openings?: OpeningPeriod[];
 }
 
 export interface CalendarEvent {
@@ -103,6 +115,8 @@ export interface CalendarEvent {
   allDayStartDate?: string; // "YYYY-MM-DD"
   allDayEndDate?: string;   // "YYYY-MM-DD" (exclusive per RFC 5545)
   isBusy?: boolean; // true if marks user as busy (default true)
+  isCancelled?: boolean; // true when iCal STATUS:CANCELLED
+  msBusyStatus?: string; // e.g. FREE, BUSY, TENTATIVE, OOF, WORKINGELSEWHERE
   calendarId?: string;    // Source calendar identifier (e.g. "pro", "perso")
   calendarLabel?: string; // Public category label for source calendar (e.g. "Pro", "Perso")
 }
@@ -283,6 +297,12 @@ export interface AnonymizedSlot {
   label: string; // "Créneau réservé"
   calendarLabel?: string; // Optional merged label(s) e.g. "Pro" or "Pro • Perso"
   calendarLabels?: string[];
+}
+
+export interface AvailableSlot {
+  start: string; // ISO string
+  end: string;   // ISO string
+  isExceptional?: boolean;
 }
 
 export interface CalendarSummaryItem {
@@ -491,6 +511,90 @@ function parseClosuresEnv(raw: string): ClosurePeriod[] | undefined {
   return closures.length > 0 ? closures : undefined;
 }
 
+function parseOpeningsEnv(raw: string): OpeningPeriod[] | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^(none|off|false|aucun|\[\])$/i.test(trimmed)) {
+    return [];
+  }
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(
+            (item): item is Record<string, unknown> =>
+              isPlainRecord(item) && typeof item.startDate === 'string' && item.startDate.trim().length > 0
+          )
+          .map(item => {
+            const startClock = typeof item.start === 'string' ? parseClockToken(item.start) : null;
+            const endClock = typeof item.end === 'string' ? parseClockToken(item.end) : null;
+            return {
+              startDate: String(item.startDate).trim(),
+              ...(typeof item.endDate === 'string' && item.endDate.trim()
+                ? { endDate: item.endDate.trim() }
+                : {}),
+              ...(startClock ? { start: startClock } : {}),
+              ...(endClock ? { end: endClock } : {}),
+              ...(typeof item.label === 'string' && item.label.trim()
+                ? { label: item.label.trim() }
+                : {}),
+              ...(typeof item.annual === 'boolean' ? { annual: item.annual } : {}),
+            };
+          });
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  const entries = trimmed.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+  const openings: OpeningPeriod[] = [];
+
+  for (const entry of entries) {
+    const parts = entry.split('|').map(p => p.trim());
+    const datePart = parts[0] || '';
+    const dateRangeMatch = datePart.match(
+      /^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2})(?:\s*(?:\.\.|:|to|->|\/)\s*(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}))?$/i
+    );
+    if (!dateRangeMatch) continue;
+
+    const startDate = dateRangeMatch[1];
+    const endDate = dateRangeMatch[2];
+    let start: string | undefined;
+    let end: string | undefined;
+    let label: string | undefined;
+    let annual: boolean | undefined = /^\d{2}-\d{2}$/.test(startDate) ? true : undefined;
+
+    for (const extra of parts.slice(1)) {
+      if (!extra) continue;
+      if (/^(annual|annuel)$/i.test(extra)) {
+        annual = true;
+      } else {
+        const range = parseTimeRangeEnv(extra);
+        if (range) {
+          start = range.start;
+          end = range.end;
+        } else if (!label) {
+          label = extra;
+        }
+      }
+    }
+
+    openings.push({
+      startDate,
+      ...(endDate ? { endDate } : {}),
+      ...(start ? { start } : {}),
+      ...(end ? { end } : {}),
+      ...(label ? { label } : {}),
+      ...(annual !== undefined ? { annual } : {}),
+    });
+  }
+
+  return openings.length > 0 ? openings : undefined;
+}
+
 function mergeScheduleJsonOverride(baseSchedule: ScheduleConfig, rawJson: string): ScheduleConfig {
   if (!rawJson) return baseSchedule;
   try {
@@ -554,6 +658,30 @@ function mergeScheduleJsonOverride(baseSchedule: ScheduleConfig, rawJson: string
           }))
       : baseSchedule.closures;
 
+    const mergedOpenings: OpeningPeriod[] | undefined = Array.isArray(parsed.openings)
+      ? parsed.openings
+          .filter(
+            (item): item is Record<string, unknown> =>
+              isPlainRecord(item) && typeof item.startDate === 'string' && item.startDate.trim().length > 0
+          )
+          .map(item => {
+            const startClock = typeof item.start === 'string' ? parseClockToken(item.start) : null;
+            const endClock = typeof item.end === 'string' ? parseClockToken(item.end) : null;
+            return {
+              startDate: String(item.startDate).trim(),
+              ...(typeof item.endDate === 'string' && item.endDate.trim()
+                ? { endDate: item.endDate.trim() }
+                : {}),
+              ...(startClock ? { start: startClock } : {}),
+              ...(endClock ? { end: endClock } : {}),
+              ...(typeof item.label === 'string' && item.label.trim()
+                ? { label: item.label.trim() }
+                : {}),
+              ...(typeof item.annual === 'boolean' ? { annual: item.annual } : {}),
+            };
+          })
+      : baseSchedule.openings;
+
     return {
       timezone:
         typeof parsed.timezone === 'string' && parsed.timezone.trim()
@@ -578,6 +706,7 @@ function mergeScheduleJsonOverride(baseSchedule: ScheduleConfig, rawJson: string
           ? Math.round(parsed.bufferMinutes)
           : baseSchedule.bufferMinutes,
       ...(mergedClosures ? { closures: mergedClosures } : {}),
+      ...(mergedOpenings ? { openings: mergedOpenings } : {}),
     };
   } catch {
     return baseSchedule;
@@ -595,7 +724,7 @@ function mergeScheduleJsonOverride(baseSchedule: ScheduleConfig, rawJson: string
  *   SCHEDULE_HOURS_<DAY> ("09:00-13:00" or "off"), SCHEDULE_START_<DAY>, SCHEDULE_END_<DAY>, SCHEDULE_DAY_<DAY>
  * - Lunch break: SCHEDULE_LUNCH_HOURS, SCHEDULE_LUNCH_START, SCHEDULE_LUNCH_END, SCHEDULE_LUNCH_LABEL, SCHEDULE_LUNCH_ENABLED
  *   plus per-day suffix: SCHEDULE_LUNCH_HOURS_<DAY>, SCHEDULE_LUNCH_START_<DAY>, SCHEDULE_LUNCH_END_<DAY>, SCHEDULE_LUNCH_LABEL_<DAY>, SCHEDULE_LUNCH_ENABLED_<DAY>
- * - SCHEDULE_BUFFER_MINUTES, SCHEDULE_CLOSURES
+ * - SCHEDULE_BUFFER_MINUTES, SCHEDULE_CLOSURES, SCHEDULE_OPENINGS
  */
 export function resolveScheduleFromEnv(
   env: EnvRecord | undefined = getSafeProcessEnv(),
@@ -785,6 +914,10 @@ export function resolveScheduleFromEnv(
     env.SCHEDULE_CLOSURES !== undefined ? parseClosuresEnv(env.SCHEDULE_CLOSURES) : undefined;
   const closures = envClosures !== undefined ? envClosures : afterJson.closures;
 
+  const envOpenings =
+    env.SCHEDULE_OPENINGS !== undefined ? parseOpeningsEnv(env.SCHEDULE_OPENINGS) : undefined;
+  const openings = envOpenings !== undefined ? envOpenings : afterJson.openings;
+
   return {
     timezone,
     days,
@@ -797,6 +930,7 @@ export function resolveScheduleFromEnv(
     },
     bufferMinutes,
     ...(closures !== undefined ? { closures } : {}),
+    ...(openings !== undefined ? { openings } : {}),
   };
 }
 
@@ -993,11 +1127,24 @@ export function createDateInTimezone(
   timeStr: string,
   timeZone: string = 'Europe/Paris'
 ): Date {
-  const [year, month, day] = dateStr.split('-').map(Number);
-  const [hour, minute, second] = timeStr.split(':').map(Number);
-  const utcGuess = new Date(
-    Date.UTC(year, (month || 1) - 1, day || 1, hour || 0, minute || 0, second || 0)
-  );
+  const safeDateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') ? dateStr : '';
+  const safeTimeStr = /^\d{1,2}:\d{2}(?::\d{2})?$/.test(timeStr || '') ? timeStr : '';
+  const fallbackNow = !safeDateStr || !safeTimeStr ? getZonedDateParts(new Date(), timeZone) : null;
+
+  const [rawYear, rawMonth, rawDay] = safeDateStr ? safeDateStr.split('-').map(Number) : [];
+  const [rawHour, rawMinute, rawSecond] = safeTimeStr ? safeTimeStr.split(':').map(Number) : [];
+
+  const year = Number.isFinite(rawYear) && rawYear > 0 ? rawYear : fallbackNow!.year;
+  const month = Number.isFinite(rawMonth) && rawMonth >= 1 && rawMonth <= 12 ? rawMonth : fallbackNow!.month;
+  const day = Number.isFinite(rawDay) && rawDay >= 1 && rawDay <= 31 ? rawDay : fallbackNow!.day;
+  const hour = Number.isFinite(rawHour) && rawHour >= 0 && rawHour <= 23 ? rawHour : fallbackNow!.hour;
+  const minute = Number.isFinite(rawMinute) && rawMinute >= 0 && rawMinute <= 59 ? rawMinute : fallbackNow!.minute;
+  const second = Number.isFinite(rawSecond) && rawSecond >= 0 && rawSecond <= 59 ? rawSecond : 0;
+
+  const utcGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (isNaN(utcGuess.getTime())) {
+    return new Date();
+  }
   const parts1 = getZonedDateParts(utcGuess, timeZone);
   const asTz1 = new Date(
     Date.UTC(parts1.year, parts1.month - 1, parts1.day, parts1.hour, parts1.minute, parts1.second)
@@ -1024,6 +1171,34 @@ function addDaysToDateStr(dateStr: string, days: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+function matchesDatePeriod(
+  dateStr: string,
+  period: { startDate: string; endDate?: string; annual?: boolean }
+): boolean {
+  if (!period || typeof period.startDate !== 'string') return false;
+  const rawStart = period.startDate.trim();
+  if (!rawStart) return false;
+  const rawEnd = (period.endDate || rawStart).trim();
+  const mmdd = dateStr.slice(5, 10);
+
+  if (period.annual || /^\d{2}-\d{2}$/.test(rawStart)) {
+    const startMd = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart.slice(5, 10) : rawStart;
+    const endMd = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd.slice(5, 10) : rawEnd;
+    if (startMd <= endMd) {
+      return mmdd >= startMd && mmdd <= endMd;
+    }
+    // Year wrap-around (e.g. 12-24 to 01-03)
+    return mmdd >= startMd || mmdd <= endMd;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawStart)) {
+    const endFull = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) && rawEnd >= rawStart ? rawEnd : rawStart;
+    return dateStr >= rawStart && dateStr <= endFull;
+  }
+
+  return false;
+}
+
 /**
  * Checks whether a local calendar date ("YYYY-MM-DD") falls inside a configured
  * closure or holiday period in `schedule.closures`.
@@ -1034,31 +1209,465 @@ export function getClosureForDate(
 ): ClosurePeriod | null {
   const closures = schedule.closures;
   if (!Array.isArray(closures) || closures.length === 0) return null;
-  const mmdd = dateStr.slice(5, 10);
-
   for (const closure of closures) {
-    if (!closure || typeof closure.startDate !== 'string') continue;
-    const rawStart = closure.startDate.trim();
-    if (!rawStart) continue;
-    const rawEnd = (closure.endDate || rawStart).trim();
-
-    if (closure.annual || /^\d{2}-\d{2}$/.test(rawStart)) {
-      const startMd = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart.slice(5, 10) : rawStart;
-      const endMd = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd.slice(5, 10) : rawEnd;
-      if (startMd <= endMd) {
-        if (mmdd >= startMd && mmdd <= endMd) return closure;
-      } else {
-        // Year wrap-around (e.g. 12-24 to 01-03)
-        if (mmdd >= startMd || mmdd <= endMd) return closure;
-      }
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(rawStart)) {
-      const endFull = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) && rawEnd >= rawStart ? rawEnd : rawStart;
-      if (dateStr >= rawStart && dateStr <= endFull) {
-        return closure;
-      }
-    }
+    if (matchesDatePeriod(dateStr, closure)) return closure;
   }
   return null;
+}
+
+/**
+ * Checks whether a local calendar date ("YYYY-MM-DD") matches an exceptional
+ * working period in `schedule.openings`.
+ */
+export function getOpeningForDate(
+  dateStr: string,
+  schedule: ScheduleConfig
+): OpeningPeriod | null {
+  const openings = schedule.openings;
+  if (!Array.isArray(openings) || openings.length === 0) return null;
+  for (const opening of openings) {
+    if (matchesDatePeriod(dateStr, opening)) return opening;
+  }
+  return null;
+}
+
+export interface EffectiveDaySchedule extends DaySchedule {
+  opening: OpeningPeriod | null;
+}
+
+function inferTypicalWorkHours(schedule: ScheduleConfig): { start: string; end: string } | null {
+  const counts = new Map<string, { start: string; end: string; count: number }>();
+  const dayKeys: DayOfWeek[] = [1, 2, 3, 4, 5, 6, 0];
+  for (const key of dayKeys) {
+    const d = schedule.days?.[key];
+    if (!d || !d.enabled) continue;
+    const start = d.start?.trim();
+    const end = d.end?.trim();
+    if (!start || !end) continue;
+    const rangeKey = `${start}-${end}`;
+    const existing = counts.get(rangeKey);
+    if (existing) {
+      existing.count++;
+    } else {
+      counts.set(rangeKey, { start, end, count: 1 });
+    }
+  }
+  let best: { start: string; end: string; count: number } | null = null;
+  for (const entry of counts.values()) {
+    if (!best || entry.count > best.count) {
+      best = entry;
+    }
+  }
+  return best ? { start: best.start, end: best.end } : null;
+}
+
+/**
+ * Resolves the effective schedule for a given calendar date ("YYYY-MM-DD"),
+ * applying any matching exceptional `opening` over the base weekday configuration.
+ * Note: closures are evaluated separately (after meetings and before work hours).
+ */
+export function getEffectiveDaySchedule(
+  dateStr: string,
+  schedule: ScheduleConfig
+): EffectiveDaySchedule {
+  const dayOfWeek = new Date(`${dateStr}T12:00:00Z`).getUTCDay() as DayOfWeek;
+  const baseDay = schedule.days?.[dayOfWeek] ?? { enabled: false, start: '09:00', end: '18:00' };
+  const opening = getOpeningForDate(dateStr, schedule);
+
+  if (opening) {
+    const startClock = opening.start ? parseClockToken(opening.start) : null;
+    const endClock = opening.end ? parseClockToken(opening.end) : null;
+    const usesUnconfiguredTemplate =
+      !baseDay.enabled &&
+      (baseDay.start || '09:00') === '09:00' &&
+      (baseDay.end || '18:00') === '18:00';
+    const typical = !startClock && !endClock && usesUnconfiguredTemplate
+      ? inferTypicalWorkHours(schedule)
+      : null;
+
+    return {
+      enabled: true,
+      start: startClock || typical?.start || baseDay.start || '09:00',
+      end: endClock || typical?.end || baseDay.end || '18:00',
+      opening,
+    };
+  }
+
+  return {
+    enabled: Boolean(baseDay.enabled),
+    start: baseDay.start || '09:00',
+    end: baseDay.end || '18:00',
+    opening: null,
+  };
+}
+
+export type CalendarDirectiveMatch =
+  | { kind: 'opening'; label: string; start?: string; end?: string }
+  | { kind: 'closure'; type: 'holiday' | 'vacation'; label: string };
+
+function normalizeDirectiveToken(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchDirectiveKeyword(token: string): CalendarDirectiveMatch | null {
+  const clean = normalizeDirectiveToken(token)
+    .replace(/^#?dispolive\s*[:\-]\s*/i, '')
+    .replace(/^[:\-\s]+|[:\-\s]+$/g, '')
+    .trim();
+
+  if (!clean) return null;
+
+  const openingMatch = clean.match(
+    /^(ouverture(?:\s+exceptionnelle)?|ouvert|open|travail(?:\s+exceptionnel)?|jour\s+travaille|work)(?:$|[\s:\-–/|]+(.*)$)/
+  );
+  if (openingMatch) {
+    const keyword = openingMatch[1];
+    const rest = (openingMatch[2] || '').trim();
+    const label =
+      keyword === 'ouverture' ||
+      keyword === 'ouverture exceptionnelle' ||
+      keyword === 'ouvert' ||
+      keyword === 'open'
+        ? 'Ouverture exceptionnelle'
+        : 'Travail exceptionnel';
+    const inlineRange = rest ? parseTimeRangeEnv(rest) : null;
+    return {
+      kind: 'opening',
+      label,
+      ...(inlineRange ? { start: inlineRange.start, end: inlineRange.end } : {}),
+    };
+  }
+
+  const holidayMatch = clean.match(/^(jour\s+ferie|ferie|holiday)(?:$|[\s:\-–/|]+.*$)/);
+  if (holidayMatch) {
+    return { kind: 'closure', type: 'holiday', label: 'Jour férié' };
+  }
+
+  const vacationMatch = clean.match(
+    /^(conges?|off|repos|fermeture|ferme|vacances|vacation|closed)(?:$|[\s:\-–/|]+.*$)/
+  );
+  if (vacationMatch) {
+    return { kind: 'closure', type: 'vacation', label: 'En congés' };
+  }
+
+  return null;
+}
+
+/**
+ * Parses explicit DispoLive schedule directive tags from a calendar event summary.
+ * Only explicit bracketed tags (e.g. `[Travail]`, `[Congés]`, `[DispoLive: Off]`, `[Travail 08:30-17:30]`)
+ * or explicit `DispoLive:` / `#DispoLive-` prefixes match, preventing false positives
+ * on normal meetings such as "Point travail" or "Congés Jean".
+ * Returns strictly sanitized fixed public labels (never exposing private event text).
+ */
+export function parseCalendarScheduleDirective(title: string): CalendarDirectiveMatch | null {
+  if (typeof title !== 'string' || !title.trim()) return null;
+
+  // 1. Bracketed markers anywhere in title: [Travail], [DispoLive: Off], [Travail 08:30-17:30], etc.
+  const bracketMatches = title.matchAll(/\[([^\]]+)\]/g);
+  for (const m of bracketMatches) {
+    const matched = matchDirectiveKeyword(m[1]);
+    if (matched) return matched;
+  }
+
+  // 2. Hashtag or DispoLive: prefix forms without brackets
+  const normalized = normalizeDirectiveToken(title);
+  const hashtagMatch = normalized.match(/(?:^|\s)#dispolive[-_:]([a-z]+)/);
+  if (hashtagMatch) {
+    const matched = matchDirectiveKeyword(hashtagMatch[1]);
+    if (matched) return matched;
+  }
+
+  const prefixMatch = normalized.match(
+    /(?:^|\s)dispolive\s*[:\-]\s*(travail(?:\s+exceptionnel)?|ouvert(?:ure\s+exceptionnelle)?|jour\s+travaille|open|work|conges?|off|repos|ferme(?:ture)?|vacances?|jour\s+ferie|ferie|closed|holiday|vacation)(?=$|[\s,;.:!?])/
+  );
+  if (prefixMatch) {
+    const matched = matchDirectiveKeyword(prefixMatch[1]);
+    if (matched) return matched;
+  }
+
+  return null;
+}
+
+export interface AppliedCalendarDirectivesResult {
+  schedule: ScheduleConfig;
+  events: CalendarEvent[];
+  derivedOpeningsCount: number;
+  derivedClosuresCount: number;
+}
+
+const LONG_CLOSURE_EVENT_THRESHOLD_MS = 6 * 60 * 60 * 1000;
+
+function formatClockFromParts(hour: number, minute: number): string {
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+/**
+ * Extracts explicit calendar-driven schedule exceptions (`[Travail]`, `[Ouvert]`, `[Congés]`, `[Off]`, `[Férié]`)
+ * into `schedule.openings` and `schedule.closures` (`fromCalendar: true`) and filters those directive events
+ * out of busy meeting counts/slots.
+ * Short timed closure directives (< 6h) remain as timed busy absence blocks for those hours only.
+ */
+export function applyCalendarScheduleDirectives(
+  schedule: ScheduleConfig,
+  events: CalendarEvent[],
+  timeZone: string = schedule.timezone || 'Europe/Paris'
+): AppliedCalendarDirectivesResult {
+  if (!Array.isArray(events) || events.length === 0) {
+    return {
+      schedule,
+      events: events || [],
+      derivedOpeningsCount: 0,
+      derivedClosuresCount: 0,
+    };
+  }
+
+  const tz = timeZone || schedule.timezone || 'Europe/Paris';
+  const remainingEvents: CalendarEvent[] = [];
+  const derivedOpenings: OpeningPeriod[] = [];
+  const derivedClosures: ClosurePeriod[] = [];
+
+  const existingOpeningKeys = new Set(
+    (schedule.openings || []).map(
+      o => `${o.startDate}|${o.endDate || o.startDate}|${o.start || ''}|${o.end || ''}|${o.label || ''}`
+    )
+  );
+  const existingClosureKeys = new Set(
+    (schedule.closures || []).map(
+      c => `${c.startDate}|${c.endDate || c.startDate}|${c.type || ''}|${c.label || ''}`
+    )
+  );
+
+  for (const evt of events) {
+    if (evt.isCancelled) {
+      remainingEvents.push(evt);
+      continue;
+    }
+
+    const msStatus = evt.msBusyStatus?.trim().toUpperCase();
+    let directive = parseCalendarScheduleDirective(evt.title);
+    let isWorkingElsewhereFallback = false;
+
+    if (!directive) {
+      if (msStatus === 'OOF') {
+        directive = { kind: 'closure', type: 'vacation', label: 'En congés' };
+      } else if (msStatus === 'WORKINGELSEWHERE') {
+        directive = { kind: 'opening', label: 'Travail exceptionnel' };
+        isWorkingElsewhereFallback = true;
+      }
+    }
+
+    if (!directive) {
+      remainingEvents.push(evt);
+      continue;
+    }
+
+    if (evt.isAllDay) {
+      const startDateRaw =
+        evt.allDayStartDate && /^\d{4}-\d{2}-\d{2}$/.test(evt.allDayStartDate)
+          ? evt.allDayStartDate
+          : formatZonedDateStr(new Date(evt.start), tz);
+      let endDateExcl =
+        evt.allDayEndDate && /^\d{4}-\d{2}-\d{2}$/.test(evt.allDayEndDate)
+          ? evt.allDayEndDate
+          : formatZonedDateStr(new Date(evt.end), tz);
+      if (endDateExcl <= startDateRaw) {
+        endDateExcl = addDaysToDateStr(startDateRaw, 1);
+      }
+      const endDateIncl = addDaysToDateStr(endDateExcl, -1);
+
+      if (directive.kind === 'opening') {
+        if (isWorkingElsewhereFallback) {
+          // Only promote Outlook WORKINGELSEWHERE on days that are normally disabled in schedule.days
+          let cur = startDateRaw;
+          let guard = 0;
+          while (cur <= endDateIncl && guard < 60) {
+            const dow = new Date(`${cur}T12:00:00Z`).getUTCDay() as DayOfWeek;
+            if (!schedule.days?.[dow]?.enabled) {
+              const key = `${cur}|${cur}|||${directive.label}`;
+              if (!existingOpeningKeys.has(key)) {
+                existingOpeningKeys.add(key);
+                derivedOpenings.push({
+                  startDate: cur,
+                  label: directive.label,
+                  fromCalendar: true,
+                });
+              }
+            }
+            cur = addDaysToDateStr(cur, 1);
+            guard++;
+          }
+          continue;
+        }
+        const inlineStart = directive.start || '';
+        const inlineEnd = directive.end || '';
+        const key = `${startDateRaw}|${endDateIncl}|${inlineStart}|${inlineEnd}|${directive.label}`;
+        if (!existingOpeningKeys.has(key)) {
+          existingOpeningKeys.add(key);
+          derivedOpenings.push({
+            startDate: startDateRaw,
+            ...(endDateIncl > startDateRaw ? { endDate: endDateIncl } : {}),
+            ...(directive.start && directive.end ? { start: directive.start, end: directive.end } : {}),
+            label: directive.label,
+            fromCalendar: true,
+          });
+        }
+      } else {
+        const key = `${startDateRaw}|${endDateIncl}|${directive.type}|${directive.label}`;
+        if (!existingClosureKeys.has(key)) {
+          existingClosureKeys.add(key);
+          derivedClosures.push({
+            startDate: startDateRaw,
+            ...(endDateIncl > startDateRaw ? { endDate: endDateIncl } : {}),
+            type: directive.type,
+            label: directive.label,
+            fromCalendar: true,
+          });
+        }
+      }
+      continue;
+    }
+
+    const startDt = new Date(evt.start);
+    const endDt = new Date(evt.end);
+    if (isNaN(startDt.getTime()) || isNaN(endDt.getTime()) || endDt.getTime() <= startDt.getTime()) {
+      continue;
+    }
+
+    const durationMs = endDt.getTime() - startDt.getTime();
+    const startParts = getZonedDateParts(startDt, tz);
+    const endParts = getZonedDateParts(endDt, tz);
+    const startDateRaw = `${startParts.year}-${String(startParts.month).padStart(2, '0')}-${String(startParts.day).padStart(2, '0')}`;
+    let endDateRaw = `${endParts.year}-${String(endParts.month).padStart(2, '0')}-${String(endParts.day).padStart(2, '0')}`;
+    const startClock = formatClockFromParts(startParts.hour, startParts.minute);
+    let endClock = formatClockFromParts(endParts.hour, endParts.minute);
+
+    if (directive.kind === 'opening') {
+      if (isWorkingElsewhereFallback) {
+        const startDow = new Date(`${startDateRaw}T12:00:00Z`).getUTCDay() as DayOfWeek;
+        if (schedule.days?.[startDow]?.enabled) {
+          continue;
+        }
+      }
+      if (endDateRaw === addDaysToDateStr(startDateRaw, 1) && endClock === '00:00') {
+        endDateRaw = startDateRaw;
+        endClock = '23:59';
+      }
+
+      if (endDateRaw === startDateRaw && endClock > startClock) {
+        const key = `${startDateRaw}|${startDateRaw}|${startClock}|${endClock}|${directive.label}`;
+        if (!existingOpeningKeys.has(key)) {
+          existingOpeningKeys.add(key);
+          derivedOpenings.push({
+            startDate: startDateRaw,
+            start: startClock,
+            end: endClock,
+            label: directive.label,
+            fromCalendar: true,
+          });
+        }
+      } else {
+        const endDateIncl =
+          endParts.hour === 0 && endParts.minute === 0 && endParts.second === 0
+            ? addDaysToDateStr(endDateRaw, -1)
+            : endDateRaw;
+        const safeEnd = endDateIncl >= startDateRaw ? endDateIncl : startDateRaw;
+        const key = `${startDateRaw}|${safeEnd}|||${directive.label}`;
+        if (!existingOpeningKeys.has(key)) {
+          existingOpeningKeys.add(key);
+          derivedOpenings.push({
+            startDate: startDateRaw,
+            ...(safeEnd > startDateRaw ? { endDate: safeEnd } : {}),
+            label: directive.label,
+            fromCalendar: true,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Closure directive on a timed event
+    if (durationMs < LONG_CLOSURE_EVENT_THRESHOLD_MS) {
+      // Short partial-day absence (< 6h): preserve strictly as a busy block for those hours
+      remainingEvents.push({
+        ...evt,
+        isBusy: true,
+      });
+      continue;
+    }
+
+    const endDateIncl =
+      endParts.hour === 0 && endParts.minute === 0 && endParts.second === 0
+        ? addDaysToDateStr(endDateRaw, -1)
+        : endDateRaw;
+    const safeEnd = endDateIncl >= startDateRaw ? endDateIncl : startDateRaw;
+    const key = `${startDateRaw}|${safeEnd}|${directive.type}|${directive.label}`;
+    if (!existingClosureKeys.has(key)) {
+      existingClosureKeys.add(key);
+      derivedClosures.push({
+        startDate: startDateRaw,
+        ...(safeEnd > startDateRaw ? { endDate: safeEnd } : {}),
+        type: directive.type,
+        label: directive.label,
+        fromCalendar: true,
+      });
+    }
+  }
+
+  if (derivedOpenings.length === 0 && derivedClosures.length === 0) {
+    return {
+      schedule,
+      events: remainingEvents,
+      derivedOpeningsCount: 0,
+      derivedClosuresCount: 0,
+    };
+  }
+
+  const mergedOpenings =
+    derivedOpenings.length > 0
+      ? [...(schedule.openings || []), ...derivedOpenings]
+      : schedule.openings;
+  const mergedClosures =
+    derivedClosures.length > 0
+      ? [...(schedule.closures || []), ...derivedClosures]
+      : schedule.closures;
+
+  return {
+    schedule: {
+      ...schedule,
+      ...(mergedOpenings ? { openings: mergedOpenings } : {}),
+      ...(mergedClosures ? { closures: mergedClosures } : {}),
+    },
+    events: remainingEvents,
+    derivedOpeningsCount: derivedOpenings.length,
+    derivedClosuresCount: derivedClosures.length,
+  };
+}
+
+function getLocalizedCalendarDirectiveLabel(
+  label: string | undefined,
+  fromCalendar: boolean | undefined,
+  lang: AppLang
+): string | undefined {
+  if (!label) return label;
+  if (!fromCalendar || lang !== 'en') return label;
+  switch (label) {
+    case 'Travail exceptionnel':
+      return 'Exceptional working day';
+    case 'Ouverture exceptionnelle':
+      return 'Exceptional opening';
+    case 'En congés':
+      return 'On leave';
+    case 'Jour férié':
+      return 'Public holiday';
+    default:
+      return label;
+  }
 }
 
 /**
@@ -1098,10 +1707,9 @@ export function normalizeEventsForSchedule(
     let curDate = startDateRaw;
     let guard = 0;
     while (curDate < endDateRaw && guard < 90) {
-      const dayOfWeek = new Date(`${curDate}T12:00:00Z`).getUTCDay() as DayOfWeek;
-      const daySchedule = schedule.days[dayOfWeek];
-      const dayStart = daySchedule?.start?.trim() || '09:00';
-      const dayEnd = daySchedule?.end?.trim() || '18:00';
+      const daySchedule = getEffectiveDaySchedule(curDate, schedule);
+      const dayStart = daySchedule.start?.trim() || '09:00';
+      const dayEnd = daySchedule.end?.trim() || '18:00';
       const slotStart = createDateInTimezone(curDate, dayStart, timeZone);
       const slotEnd = createDateInTimezone(curDate, dayEnd, timeZone);
       if (slotEnd.getTime() > slotStart.getTime()) {
@@ -1141,6 +1749,12 @@ export function getTodayAppointmentsStats(
   timeZone: string = schedule.timezone || 'Europe/Paris',
   preNormalizedEvents?: CalendarEvent[]
 ): TodayAppointmentsStats {
+  const directiveResult = preNormalizedEvents
+    ? { schedule, events }
+    : applyCalendarScheduleDirectives(schedule, events, timeZone);
+  const resolvedSchedule = directiveResult.schedule;
+  const resolvedEvents = directiveResult.events;
+
   const zoned = getZonedDateParts(now, timeZone);
   const todayDateStr = `${zoned.year}-${String(zoned.month).padStart(2, '0')}-${String(zoned.day).padStart(2, '0')}`;
   const tomorrowDateStr = addDaysToDateStr(todayDateStr, 1);
@@ -1148,13 +1762,13 @@ export function getTodayAppointmentsStats(
   const dayStartMs = createDateInTimezone(todayDateStr, '00:00', timeZone).getTime();
   const dayEndMs = createDateInTimezone(tomorrowDateStr, '00:00', timeZone).getTime();
 
-  const daySchedule = schedule.days[zoned.dayOfWeek];
-  const workStartStr = daySchedule?.start?.trim() || '09:00';
-  const workEndStr = daySchedule?.end?.trim() || '18:00';
+  const daySchedule = getEffectiveDaySchedule(todayDateStr, resolvedSchedule);
+  const workStartStr = daySchedule.start?.trim() || '09:00';
+  const workEndStr = daySchedule.end?.trim() || '18:00';
   const workStartMs = createDateInTimezone(todayDateStr, workStartStr, timeZone).getTime();
   const workEndMs = createDateInTimezone(todayDateStr, workEndStr, timeZone).getTime();
 
-  const normalized = preNormalizedEvents ?? normalizeEventsForSchedule(events, schedule, timeZone);
+  const normalized = preNormalizedEvents ?? normalizeEventsForSchedule(resolvedEvents, resolvedSchedule, timeZone);
 
   let total = 0;
   let allDayCount = 0;
@@ -1203,10 +1817,16 @@ export function getNextWorkStart(
   preNormalizedSortedEvents?: Array<CalendarEvent & { startDate: Date; endDate: Date }>,
   lang: AppLang = 'fr'
 ): { date: Date; text: string } {
-  const bufferMs = (schedule.bufferMinutes || 0) * 60 * 1000;
+  const directiveResult = preNormalizedSortedEvents
+    ? { schedule, events }
+    : applyCalendarScheduleDirectives(schedule, events, timeZone);
+  const resolvedSchedule = directiveResult.schedule;
+  const resolvedEvents = directiveResult.events;
+
+  const bufferMs = (resolvedSchedule.bufferMinutes || 0) * 60 * 1000;
   const sortedEvents =
     preNormalizedSortedEvents ??
-    normalizeEventsForSchedule(events, schedule, timeZone)
+    normalizeEventsForSchedule(resolvedEvents, resolvedSchedule, timeZone)
       .filter(e => e.isBusy !== false)
       .map(e => ({
         ...e,
@@ -1222,12 +1842,12 @@ export function getNextWorkStart(
 
   for (let offset = 0; offset <= 60; offset++) {
     const dateStr = offset === 0 ? todayDateStr : addDaysToDateStr(todayDateStr, offset);
-    if (getClosureForDate(dateStr, schedule)) {
+    if (getClosureForDate(dateStr, resolvedSchedule)) {
       continue;
     }
     const dayOfWeek = new Date(`${dateStr}T12:00:00Z`).getUTCDay() as DayOfWeek;
-    const dayConfig = schedule.days[dayOfWeek];
-    if (!dayConfig || !dayConfig.enabled) {
+    const dayConfig = getEffectiveDaySchedule(dateStr, resolvedSchedule);
+    if (!dayConfig.enabled) {
       continue;
     }
 
@@ -1248,7 +1868,7 @@ export function getNextWorkStart(
       }
     }
 
-    const effectiveLunch = getEffectiveLunchBreak(schedule, dayOfWeek);
+    const effectiveLunch = getEffectiveLunchBreak(resolvedSchedule, dayOfWeek);
     if (effectiveLunch.enabled) {
       const lunchStartMs = createDateInTimezone(dateStr, effectiveLunch.start, timeZone).getTime();
       const lunchEndMs = createDateInTimezone(dateStr, effectiveLunch.end, timeZone).getTime();
@@ -1325,12 +1945,17 @@ export function calculateAvailability(
       ? 'Outside working hours'
       : 'Hors horaires de travail';
   const timeZone = timezoneOverride || schedule.timezone || 'Europe/Paris';
+  const { schedule: effectiveSchedule, events: remainingEvents } = applyCalendarScheduleDirectives(
+    schedule,
+    events,
+    timeZone
+  );
   const zoned = getZonedDateParts(now, timeZone);
-  const normalizedEvents = normalizeEventsForSchedule(events, schedule, timeZone);
+  const normalizedEvents = normalizeEventsForSchedule(remainingEvents, effectiveSchedule, timeZone);
   const todayStats = getTodayAppointmentsStats(
     now,
-    events,
-    schedule,
+    remainingEvents,
+    effectiveSchedule,
     timeZone,
     normalizedEvents
   );
@@ -1416,7 +2041,7 @@ export function calculateAvailability(
 
   // 1. Check active meetings FIRST (including meetings outside normal working hours/days)
   // All-day events are normalized to working hours of enabled work days.
-  const bufferMs = (schedule.bufferMinutes || 0) * 60 * 1000;
+  const bufferMs = (effectiveSchedule.bufferMinutes || 0) * 60 * 1000;
   const nowMs = now.getTime();
 
   const sortedEvents = normalizedEvents
@@ -1437,12 +2062,15 @@ export function calculateAvailability(
   });
 
   if (currentEvent) {
-    // Collect all currently active busy events (in case multiple calendars overlap at `now`)
-    const activeEvents = sortedEvents.filter(e => {
-      const bufferedStart = e.startDate.getTime() - bufferMs;
-      const bufferedEnd = e.endDate.getTime() + bufferMs;
-      return nowMs >= bufferedStart && nowMs < bufferedEnd;
-    });
+    // Collect all currently active busy events (in case multiple calendars overlap at `now`),
+    // prioritizing timed meetings ahead of all-day blocks when ordering calendar labels.
+    const activeEvents = sortedEvents
+      .filter(e => {
+        const bufferedStart = e.startDate.getTime() - bufferMs;
+        const bufferedEnd = e.endDate.getTime() + bufferMs;
+        return nowMs >= bufferedStart && nowMs < bufferedEnd;
+      })
+      .sort((a, b) => Number(Boolean(a.isAllDay)) - Number(Boolean(b.isAllDay)));
     const activeLabels = Array.from(
       new Set(
         activeEvents
@@ -1475,7 +2103,7 @@ export function calculateAvailability(
     }
 
     if (currentEvent.isAllDay) {
-      const nextStart = getNextWorkStart(freeTime, schedule, timeZone, [], sortedEvents, resolvedLang);
+      const nextStart = getNextWorkStart(freeTime, effectiveSchedule, timeZone, [], sortedEvents, resolvedLang);
       return {
         status: 'BUSY',
         state: 'busy',
@@ -1514,9 +2142,9 @@ export function calculateAvailability(
   const todayDateStr = `${zoned.year}-${String(zoned.month).padStart(2, '0')}-${String(zoned.day).padStart(2, '0')}`;
 
   // 1b. Check configured closures / public holidays (events above still take priority if scheduled)
-  const activeClosure = getClosureForDate(todayDateStr, schedule);
+  const activeClosure = getClosureForDate(todayDateStr, effectiveSchedule);
   if (activeClosure) {
-    const nextStart = getNextWorkStart(now, schedule, timeZone, [], sortedEvents, resolvedLang);
+    const nextStart = getNextWorkStart(now, effectiveSchedule, timeZone, [], sortedEvents, resolvedLang);
     const defaultClosureTitle =
       activeClosure.type === 'holiday'
         ? isEn
@@ -1525,12 +2153,17 @@ export function calculateAvailability(
         : isEn
         ? 'On leave'
         : 'En congés';
+    const resolvedClosureLabel = getLocalizedCalendarDirectiveLabel(
+      activeClosure.label?.trim(),
+      activeClosure.fromCalendar,
+      resolvedLang
+    );
     return {
       status: 'HOLIDAY',
       state: 'off',
       badgeColor: '#64748B',
       dotColor: '#475569',
-      title: activeClosure.label?.trim() || defaultClosureTitle,
+      title: resolvedClosureLabel || defaultClosureTitle,
       subtitle: `${isEn ? 'Back' : 'Reprise'} ${nextStart.text}`,
       isWorkTime: false,
       nextFreeTime: nextStart.text,
@@ -1540,11 +2173,11 @@ export function calculateAvailability(
     };
   }
 
-  const daySchedule = schedule.days[currentDay];
+  const daySchedule = getEffectiveDaySchedule(todayDateStr, effectiveSchedule);
 
-  // 2. Check if today is a working day (e.g. weekend or day off)
-  if (!daySchedule || !daySchedule.enabled) {
-    const nextStart = getNextWorkStart(now, schedule, timeZone, [], sortedEvents, resolvedLang);
+  // 2. Check if today is a working day (honoring exceptional openings over base weekday disabled state)
+  if (!daySchedule.enabled) {
+    const nextStart = getNextWorkStart(now, effectiveSchedule, timeZone, [], sortedEvents, resolvedLang);
     return {
       status: 'OFF_HOURS',
       state: 'off',
@@ -1565,7 +2198,7 @@ export function calculateAvailability(
 
   // 3. Check if before or after work hours
   if (currentMinutes < startMin || currentMinutes >= endMin) {
-    const nextStart = getNextWorkStart(now, schedule, timeZone, [], sortedEvents, resolvedLang);
+    const nextStart = getNextWorkStart(now, effectiveSchedule, timeZone, [], sortedEvents, resolvedLang);
     return {
       status: 'OFF_HOURS',
       state: 'off',
@@ -1582,7 +2215,7 @@ export function calculateAvailability(
   }
 
   // 4. Check lunch break (day-specific override takes priority over global lunchBreak)
-  const effectiveLunch = getEffectiveLunchBreak(schedule, currentDay, resolvedLang);
+  const effectiveLunch = getEffectiveLunchBreak(effectiveSchedule, currentDay, resolvedLang);
   if (effectiveLunch.enabled) {
     const lunchStart = parseTimeToMinutes(effectiveLunch.start);
     const lunchEnd = parseTimeToMinutes(effectiveLunch.end);
@@ -1673,7 +2306,12 @@ export function getAnonymizedUpcomingSlots(
   lang: AppLang = 'fr'
 ): AnonymizedSlot[] {
   const fromMs = fromDate.getTime();
-  const normalizedEvents = normalizeEventsForSchedule(events, schedule, timeZone);
+  const { schedule: resolvedSchedule, events: remainingEvents } = applyCalendarScheduleDirectives(
+    schedule,
+    events,
+    timeZone
+  );
+  const normalizedEvents = normalizeEventsForSchedule(remainingEvents, resolvedSchedule, timeZone);
 
   const validEvents = normalizedEvents
     .filter(evt => {
@@ -1723,6 +2361,228 @@ export function getAnonymizedUpcomingSlots(
   }));
 }
 
+function subtractInterval(
+  intervals: Array<{ startMs: number; endMs: number }>,
+  blockStartMs: number,
+  blockEndMs: number
+): Array<{ startMs: number; endMs: number }> {
+  if (!Number.isFinite(blockStartMs) || !Number.isFinite(blockEndMs) || blockEndMs <= blockStartMs) {
+    return intervals;
+  }
+  const next: Array<{ startMs: number; endMs: number }> = [];
+  for (const iv of intervals) {
+    if (blockEndMs <= iv.startMs || blockStartMs >= iv.endMs) {
+      next.push(iv);
+      continue;
+    }
+    if (blockStartMs > iv.startMs) {
+      next.push({ startMs: iv.startMs, endMs: blockStartMs });
+    }
+    if (blockEndMs < iv.endMs) {
+      next.push({ startMs: blockEndMs, endMs: iv.endMs });
+    }
+  }
+  return next;
+}
+
+function computeAvailableSlotsForDate(
+  dateStr: string,
+  normalizedBusyIntervals: Array<{ startMs: number; endMs: number }>,
+  resolvedSchedule: ScheduleConfig,
+  timeZone: string,
+  fromDate?: Date
+): AvailableSlot[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return [];
+  if (getClosureForDate(dateStr, resolvedSchedule)) return [];
+
+  const dayConfig = getEffectiveDaySchedule(dateStr, resolvedSchedule);
+  if (!dayConfig.enabled) return [];
+
+  const workStartMs = createDateInTimezone(dateStr, dayConfig.start, timeZone).getTime();
+  const workEndMs = createDateInTimezone(dateStr, dayConfig.end, timeZone).getTime();
+  if (!Number.isFinite(workStartMs) || !Number.isFinite(workEndMs) || workEndMs <= workStartMs) {
+    return [];
+  }
+
+  const effectiveStartMs = fromDate ? Math.max(workStartMs, fromDate.getTime()) : workStartMs;
+  if (effectiveStartMs >= workEndMs) return [];
+
+  let freeIntervals: Array<{ startMs: number; endMs: number }> = [
+    { startMs: effectiveStartMs, endMs: workEndMs },
+  ];
+
+  const dayOfWeek = new Date(`${dateStr}T12:00:00Z`).getUTCDay() as DayOfWeek;
+  const effectiveLunch = getEffectiveLunchBreak(resolvedSchedule, dayOfWeek);
+  if (effectiveLunch.enabled) {
+    const lunchStartMs = createDateInTimezone(dateStr, effectiveLunch.start, timeZone).getTime();
+    const lunchEndMs = createDateInTimezone(dateStr, effectiveLunch.end, timeZone).getTime();
+    freeIntervals = subtractInterval(freeIntervals, lunchStartMs, lunchEndMs);
+  }
+
+  for (const busy of normalizedBusyIntervals) {
+    if (busy.endMs <= effectiveStartMs || busy.startMs >= workEndMs) continue;
+    freeIntervals = subtractInterval(freeIntervals, busy.startMs, busy.endMs);
+    if (freeIntervals.length === 0) break;
+  }
+
+  const isExceptional = Boolean(dayConfig.opening);
+  return freeIntervals
+    .filter(iv => iv.endMs - iv.startMs >= 60_000)
+    .map(iv => ({
+      start: new Date(iv.startMs).toISOString(),
+      end: new Date(iv.endMs).toISOString(),
+      ...(isExceptional ? { isExceptional: true } : {}),
+    }));
+}
+
+function buildNormalizedBusyIntervals(
+  resolvedEvents: CalendarEvent[],
+  resolvedSchedule: ScheduleConfig,
+  timeZone: string
+): Array<{ startMs: number; endMs: number }> {
+  const normalized = normalizeEventsForSchedule(resolvedEvents, resolvedSchedule, timeZone);
+  const bufferMs = (resolvedSchedule.bufferMinutes || 0) * 60 * 1000;
+  const intervals: Array<{ startMs: number; endMs: number }> = [];
+  for (const evt of normalized) {
+    if (evt.isBusy === false) continue;
+    const startMs = new Date(evt.start).getTime() - bufferMs;
+    const endMs = new Date(evt.end).getTime() + bufferMs;
+    if (!isNaN(startMs) && !isNaN(endMs) && endMs > startMs) {
+      intervals.push({ startMs, endMs });
+    }
+  }
+  return intervals;
+}
+
+/**
+ * Computes free available slots on a specific local calendar date ("YYYY-MM-DD"),
+ * subtracting lunch breaks, buffer minutes, and busy calendar events, while returning [] on closures.
+ */
+export function getAvailableSlotsForDate(
+  dateStr: string,
+  events: CalendarEvent[],
+  schedule: ScheduleConfig = DEFAULT_SCHEDULE,
+  timeZone: string = schedule.timezone || 'Europe/Paris',
+  fromDate?: Date,
+  preAppliedDirectives = false
+): AvailableSlot[] {
+  const { schedule: resolvedSchedule, events: resolvedEvents } = preAppliedDirectives
+    ? { schedule, events }
+    : applyCalendarScheduleDirectives(schedule, events, timeZone);
+  const busyIntervals = buildNormalizedBusyIntervals(resolvedEvents, resolvedSchedule, timeZone);
+  return computeAvailableSlotsForDate(dateStr, busyIntervals, resolvedSchedule, timeZone, fromDate);
+}
+
+/**
+ * Collects upcoming free available slots across the next `withinDays` days up to `maxSlots`.
+ */
+export function getUpcomingAvailableSlots(
+  events: CalendarEvent[],
+  fromDate: Date = new Date(),
+  withinDays = 14,
+  maxSlots = 24,
+  schedule: ScheduleConfig = DEFAULT_SCHEDULE,
+  timeZone: string = schedule.timezone || 'Europe/Paris',
+  preAppliedDirectives = false
+): AvailableSlot[] {
+  const { schedule: resolvedSchedule, events: resolvedEvents } = preAppliedDirectives
+    ? { schedule, events }
+    : applyCalendarScheduleDirectives(schedule, events, timeZone);
+  const busyIntervals = buildNormalizedBusyIntervals(resolvedEvents, resolvedSchedule, timeZone);
+
+  const todayDateStr = formatZonedDateStr(fromDate, timeZone);
+  const results: AvailableSlot[] = [];
+
+  for (let offset = 0; offset <= withinDays && results.length < maxSlots; offset++) {
+    const dayStr = offset === 0 ? todayDateStr : addDaysToDateStr(todayDateStr, offset);
+    const daySlots = computeAvailableSlotsForDate(
+      dayStr,
+      busyIntervals,
+      resolvedSchedule,
+      timeZone,
+      offset === 0 ? fromDate : undefined
+    );
+    for (const slot of daySlots) {
+      results.push(slot);
+      if (results.length >= maxSlots) break;
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Returns anonymized busy slots intersecting a single local calendar date ("YYYY-MM-DD"),
+ * clipped to [00:00, 24:00) in `timeZone` with overlapping events merged and titles stripped.
+ */
+export function getAnonymizedBusySlotsForDate(
+  dateStr: string,
+  events: CalendarEvent[],
+  schedule: ScheduleConfig = DEFAULT_SCHEDULE,
+  timeZone: string = schedule.timezone || 'Europe/Paris',
+  lang: AppLang = 'fr',
+  preAppliedDirectives = false
+): AnonymizedSlot[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return [];
+  const { schedule: resolvedSchedule, events: resolvedEvents } = preAppliedDirectives
+    ? { schedule, events }
+    : applyCalendarScheduleDirectives(schedule, events, timeZone);
+  const normalized = normalizeEventsForSchedule(resolvedEvents, resolvedSchedule, timeZone);
+
+  const dayStartMs = createDateInTimezone(dateStr, '00:00', timeZone).getTime();
+  const dayEndMs = createDateInTimezone(addDaysToDateStr(dateStr, 1), '00:00', timeZone).getTime();
+  if (!Number.isFinite(dayStartMs) || !Number.isFinite(dayEndMs) || dayEndMs <= dayStartMs) {
+    return [];
+  }
+
+  const busyOnDay = normalized
+    .filter(evt => {
+      if (evt.isBusy === false) return false;
+      const startMs = new Date(evt.start).getTime();
+      const endMs = new Date(evt.end).getTime();
+      return !isNaN(startMs) && !isNaN(endMs) && endMs > dayStartMs && startMs < dayEndMs;
+    })
+    .map(evt => ({
+      startMs: Math.max(new Date(evt.start).getTime(), dayStartMs),
+      endMs: Math.min(new Date(evt.end).getTime(), dayEndMs),
+      calendarLabel: evt.calendarLabel?.trim() || undefined,
+    }))
+    .filter(slot => slot.endMs > slot.startMs)
+    .sort((a, b) => a.startMs - b.startMs);
+
+  if (busyOnDay.length === 0) return [];
+
+  const merged: { startMs: number; endMs: number; calendarLabels: string[] }[] = [];
+  for (const slot of busyOnDay) {
+    const last = merged[merged.length - 1];
+    if (last && slot.startMs <= last.endMs) {
+      last.endMs = Math.max(last.endMs, slot.endMs);
+      if (slot.calendarLabel && !last.calendarLabels.includes(slot.calendarLabel)) {
+        last.calendarLabels.push(slot.calendarLabel);
+      }
+    } else {
+      merged.push({
+        startMs: slot.startMs,
+        endMs: slot.endMs,
+        calendarLabels: slot.calendarLabel ? [slot.calendarLabel] : [],
+      });
+    }
+  }
+
+  const slotLabel = lang === 'en' ? 'Reserved slot' : 'Créneau réservé';
+  return merged.map(slot => ({
+    start: new Date(slot.startMs).toISOString(),
+    end: new Date(slot.endMs).toISOString(),
+    label: slotLabel,
+    ...(slot.calendarLabels.length > 0
+      ? {
+          calendarLabel: slot.calendarLabels.join(' • '),
+          calendarLabels: slot.calendarLabels,
+        }
+      : {}),
+  }));
+}
+
 /**
  * Computes per-calendar anonymized summary (today's appointment counts & busy status).
  */
@@ -1733,8 +2593,13 @@ export function getCalendarSummaries(
   timeZone: string = schedule.timezone || 'Europe/Paris',
   knownCalendars?: Array<{ id: string; label: string }>
 ): CalendarSummaryItem[] {
-  const normalized = normalizeEventsForSchedule(events, schedule, timeZone);
-  const bufferMs = (schedule.bufferMinutes || 0) * 60 * 1000;
+  const { schedule: resolvedSchedule, events: remainingEvents } = applyCalendarScheduleDirectives(
+    schedule,
+    events,
+    timeZone
+  );
+  const normalized = normalizeEventsForSchedule(remainingEvents, resolvedSchedule, timeZone);
+  const bufferMs = (resolvedSchedule.bufferMinutes || 0) * 60 * 1000;
   const nowMs = now.getTime();
 
   const buckets = new Map<string, { id: string; label: string; events: CalendarEvent[] }>();
@@ -1758,7 +2623,7 @@ export function getCalendarSummaries(
 
   const summaries: CalendarSummaryItem[] = [];
   for (const bucket of buckets.values()) {
-    const stats = getTodayAppointmentsStats(now, [], schedule, timeZone, bucket.events);
+    const stats = getTodayAppointmentsStats(now, [], resolvedSchedule, timeZone, bucket.events);
     const isBusyNow = bucket.events.some(evt => {
       if (evt.isBusy === false) return false;
       const startMs = new Date(evt.start).getTime() - bufferMs;
@@ -1816,7 +2681,9 @@ export function getUpcomingClosures(
           : lang === 'en'
           ? 'Public holiday'
           : 'Jour férié';
-      const label = match.label?.trim() || defaultLabel;
+      const label =
+        getLocalizedCalendarDirectiveLabel(match.label?.trim(), match.fromCalendar, lang) ||
+        defaultLabel;
       const type: 'holiday' | 'vacation' = match.type === 'vacation' ? 'vacation' : 'holiday';
       if (
         activeRun &&
@@ -1843,6 +2710,73 @@ export function getUpcomingClosures(
   return results;
 }
 
+export interface UpcomingOpeningItem {
+  startDate: string; // "YYYY-MM-DD"
+  endDate: string;   // "YYYY-MM-DD" (inclusive)
+  start: string;     // "HH:mm"
+  end: string;       // "HH:mm"
+  label: string;
+  isCurrent: boolean;
+}
+
+/**
+ * Resolves active or upcoming exceptional working dates within the next `withinDays` days (inclusive),
+ * honoring annual rules and ignoring dates also covered by a closure.
+ */
+export function getUpcomingOpenings(
+  now: Date,
+  schedule: ScheduleConfig = DEFAULT_SCHEDULE,
+  timeZone: string = schedule.timezone || 'Europe/Paris',
+  withinDays: number = 30,
+  lang: AppLang = 'fr'
+): UpcomingOpeningItem[] {
+  if (!Array.isArray(schedule.openings) || schedule.openings.length === 0) {
+    return [];
+  }
+
+  const todayStr = formatZonedDateStr(now, timeZone);
+  const results: UpcomingOpeningItem[] = [];
+  let activeRun: UpcomingOpeningItem | null = null;
+
+  for (let offset = 0; offset <= withinDays; offset++) {
+    const dayStr = addDaysToDateStr(todayStr, offset);
+    if (getClosureForDate(dayStr, schedule)) {
+      activeRun = null;
+      continue;
+    }
+    const match = getOpeningForDate(dayStr, schedule);
+    if (match) {
+      const effective = getEffectiveDaySchedule(dayStr, schedule);
+      const label =
+        getLocalizedCalendarDirectiveLabel(match.label?.trim(), match.fromCalendar, lang) ||
+        (lang === 'en' ? 'Exceptional working day' : 'Ouverture exceptionnelle');
+      if (
+        activeRun &&
+        activeRun.label === label &&
+        activeRun.start === effective.start &&
+        activeRun.end === effective.end &&
+        addDaysToDateStr(activeRun.endDate, 1) === dayStr
+      ) {
+        activeRun.endDate = dayStr;
+      } else {
+        activeRun = {
+          startDate: dayStr,
+          endDate: dayStr,
+          start: effective.start,
+          end: effective.end,
+          label,
+          isCurrent: offset === 0,
+        };
+        results.push(activeRun);
+      }
+    } else {
+      activeRun = null;
+    }
+  }
+
+  return results;
+}
+
 export type SimulatorPreset =
   | 'morning'
   | 'lunch'
@@ -1850,6 +2784,7 @@ export type SimulatorPreset =
   | 'evening'
   | 'weekend'
   | 'closure'
+  | 'opening'
   | 'now';
 
 /**
@@ -1863,7 +2798,8 @@ export function computePresetDateTime(
   currentSimulatedDateStr: string,
   timeZone: string = 'Europe/Paris',
   firstClosureDate?: string | null,
-  schedule?: ScheduleConfig
+  schedule?: ScheduleConfig,
+  firstOpeningDate?: string | null
 ): { dateStr: string; timeStr: string } {
   const nowParts = getZonedDateParts(now, timeZone);
   const nowDateStr = `${nowParts.year}-${String(nowParts.month).padStart(2, '0')}-${String(nowParts.day).padStart(2, '0')}`;
@@ -1876,6 +2812,13 @@ export function computePresetDateTime(
   if (presetType === 'closure') {
     if (firstClosureDate && /^\d{4}-\d{2}-\d{2}$/.test(firstClosureDate)) {
       return { dateStr: firstClosureDate, timeStr: '10:00' };
+    }
+    return { dateStr: nowDateStr, timeStr: '10:00' };
+  }
+
+  if (presetType === 'opening') {
+    if (firstOpeningDate && /^\d{4}-\d{2}-\d{2}$/.test(firstOpeningDate)) {
+      return { dateStr: firstOpeningDate, timeStr: '10:00' };
     }
     return { dateStr: nowDateStr, timeStr: '10:00' };
   }
@@ -1908,8 +2851,7 @@ export function computePresetDateTime(
   let targetDateStr = validSimDate;
   if (schedule) {
     const isWorkingDay = (dStr: string) => {
-      const dow = getWeekdayFromDateStr(dStr);
-      return Boolean(schedule.days?.[dow]?.enabled) && !getClosureForDate(dStr, schedule);
+      return getEffectiveDaySchedule(dStr, schedule).enabled && !getClosureForDate(dStr, schedule);
     };
     if (!isWorkingDay(targetDateStr)) {
       for (let offset = 1; offset <= 14; offset++) {

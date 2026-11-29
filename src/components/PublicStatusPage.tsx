@@ -17,11 +17,15 @@ import {
   UserPlus,
   QrCode,
   RefreshCw,
+  Share2,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   getZonedDateParts,
   getEffectiveLunchBreak,
   getUpcomingClosures,
+  getUpcomingOpenings,
+  getUpcomingAvailableSlots,
   formatTimeShort,
   getOffDayLabel,
   getScheduleHeadingLabel,
@@ -32,6 +36,7 @@ import {
   type ScheduleConfig,
   type DayOfWeek,
   type AnonymizedSlot,
+  type AvailableSlot,
   type CalendarSummaryItem,
 } from '../lib/availability.ts';
 import { formatTodayAppointmentsLabel } from '../lib/badgeSvg.ts';
@@ -52,11 +57,13 @@ interface PublicStatusPageProps {
   schedule: ScheduleConfig;
   timezone?: string;
   upcomingSlots?: AnonymizedSlot[];
+  upcomingAvailableSlots?: AvailableSlot[];
   calendars?: CalendarSummaryItem[];
   lang?: AppLang;
   onChangeLang?: (lang: AppLang) => void;
   now?: Date;
   lastSyncedAt?: Date | null;
+  syncError?: string | null;
   onRefresh?: () => Promise<void> | void;
   onGoToStudio?: () => void;
 }
@@ -88,17 +95,21 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
   schedule,
   timezone = schedule.timezone || 'Europe/Paris',
   upcomingSlots = [],
+  upcomingAvailableSlots,
   calendars = [],
   lang = 'fr',
   onChangeLang,
   now = new Date(),
   lastSyncedAt = null,
+  syncError = null,
   onRefresh,
   onGoToStudio,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [slotsView, setSlotsView] = useState<'available' | 'busy'>('available');
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const isEn = lang === 'en';
   const dayLabels = DAY_LABELS_BY_LANG[lang];
@@ -111,7 +122,8 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
   const todayRdvLabel = formatTodayAppointmentsLabel(
     availability.todayAppointmentsCount ?? 0,
     availability.todayAllDayAppointmentsCount ?? 0,
-    lang
+    lang,
+    profile.mode
   );
 
   const nowParts = getZonedDateParts(now, timezone);
@@ -123,10 +135,28 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
     [nowDateKey, schedule, timezone, lang]
   );
 
+  const upcomingOpenings = useMemo(
+    () => getUpcomingOpenings(now, schedule, timezone, 30, lang),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [nowDateKey, schedule, timezone, lang]
+  );
+
+  const isShopMode = profile.mode === 'shop';
+
   const getPublicShareUrl = () => {
     if (typeof window === 'undefined') return '';
-    return `${window.location.origin}/?view=public${isEn ? '&lang=en' : ''}`;
+    const langPart = isEn ? '&lang=en' : '';
+    const modePart = isShopMode ? '&mode=shop' : '';
+    return `${window.location.origin}/?view=public${langPart}${modePart}`;
   };
+
+  const jsonFeedUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    if (isEn) params.set('lang', 'en');
+    if (isShopMode) params.set('mode', 'shop');
+    const qs = params.toString();
+    return `/api/badge.json${qs ? `?${qs}` : ''}`;
+  }, [isEn, isShopMode]);
 
   const handleCopyLink = async () => {
     const publicUrl = getPublicShareUrl();
@@ -134,6 +164,21 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
     await copyTextToClipboard(publicUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
+  };
+
+  const handleNativeShare = async () => {
+    if (!canNativeShare) return;
+    const publicUrl = getPublicShareUrl();
+    if (!publicUrl) return;
+    try {
+      await navigator.share({
+        title: profile.name,
+        text: `${availability.title} — ${availability.subtitle}`,
+        url: publicUrl,
+      });
+    } catch {
+      // User dismissed share sheet or share unavailable
+    }
   };
 
   const handleDownloadVCard = () => {
@@ -176,74 +221,84 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
     }
   };
 
-  // Group slots by day for clear and structured reading
-  const groupedSlots = useMemo(() => {
-    if (!upcomingSlots || upcomingSlots.length === 0) return [];
+  const resolvedAvailableSlots = useMemo(() => {
+    if (upcomingAvailableSlots !== undefined) return upcomingAvailableSlots;
+    return getUpcomingAvailableSlots([], now, 14, 24, schedule, timezone);
+  }, [upcomingAvailableSlots, now, schedule, timezone]);
 
+  const groupSlotsByDay = useMemo(() => {
     const nowZoned = getZonedDateParts(now, timezone);
     const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
     const tomorrowParts = getZonedDateParts(tomorrow, timezone);
 
-    const groups: {
-      dateKey: string;
-      dayLabel: string;
-      slots: { startStr: string; endStr: string; durationStr: string; calendarLabel?: string }[];
-    }[] = [];
+    return <T extends { start: string; end: string }>(items: T[]) => {
+      if (!items || items.length === 0) return [];
+      const groups: {
+        dateKey: string;
+        dayLabel: string;
+        slots: Array<{
+          startStr: string;
+          endStr: string;
+          durationStr: string;
+          raw: T;
+        }>;
+      }[] = [];
 
-    for (const slot of upcomingSlots) {
-      const start = new Date(slot.start);
-      const end = new Date(slot.end);
-      const startParts = getZonedDateParts(start, timezone);
-      const dateKey = `${startParts.year}-${startParts.month}-${startParts.day}`;
+      for (const slot of items) {
+        const start = new Date(slot.start);
+        const end = new Date(slot.end);
+        const startParts = getZonedDateParts(start, timezone);
+        const dateKey = `${startParts.year}-${startParts.month}-${startParts.day}`;
 
-      const dayStr = String(startParts.day).padStart(2, '0');
-      const monthStr = String(startParts.month).padStart(2, '0');
-      let dayLabel = `${dayLabels[startParts.dayOfWeek]} ${dayStr}/${monthStr}`;
-      if (
-        startParts.year === nowZoned.year &&
-        startParts.month === nowZoned.month &&
-        startParts.day === nowZoned.day
-      ) {
-        dayLabel = isEn ? 'Today' : "Aujourd'hui";
-      } else if (
-        startParts.year === tomorrowParts.year &&
-        startParts.month === tomorrowParts.month &&
-        startParts.day === tomorrowParts.day
-      ) {
-        dayLabel = isEn
-          ? `Tomorrow (${dayLabels[startParts.dayOfWeek]})`
-          : `Demain (${dayLabels[startParts.dayOfWeek]})`;
+        const dayStr = String(startParts.day).padStart(2, '0');
+        const monthStr = String(startParts.month).padStart(2, '0');
+        let dayLabel = `${dayLabels[startParts.dayOfWeek]} ${dayStr}/${monthStr}`;
+        if (
+          startParts.year === nowZoned.year &&
+          startParts.month === nowZoned.month &&
+          startParts.day === nowZoned.day
+        ) {
+          dayLabel = isEn ? 'Today' : "Aujourd'hui";
+        } else if (
+          startParts.year === tomorrowParts.year &&
+          startParts.month === tomorrowParts.month &&
+          startParts.day === tomorrowParts.day
+        ) {
+          dayLabel = isEn
+            ? `Tomorrow (${dayLabels[startParts.dayOfWeek]})`
+            : `Demain (${dayLabels[startParts.dayOfWeek]})`;
+        }
+
+        const startStr = formatTimeShort(start, timezone, lang);
+        const endStr = formatTimeShort(end, timezone, lang);
+        const diffMins = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000));
+        const hours = Math.floor(diffMins / 60);
+        const mins = diffMins % 60;
+        const durationStr =
+          hours > 0
+            ? mins > 0
+              ? isEn
+                ? `${hours}h ${mins}m`
+                : `${hours}h${String(mins).padStart(2, '0')}`
+              : `${hours}h`
+            : `${mins} min`;
+
+        let group = groups.find(g => g.dateKey === dateKey);
+        if (!group) {
+          group = { dateKey, dayLabel, slots: [] };
+          groups.push(group);
+        }
+        group.slots.push({ startStr, endStr, durationStr, raw: slot });
       }
+      return groups;
+    };
+  }, [now, timezone, lang, dayLabels, isEn]);
 
-      const startStr = formatTimeShort(start, timezone, lang);
-      const endStr = formatTimeShort(end, timezone, lang);
-      const diffMins = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000));
-      const hours = Math.floor(diffMins / 60);
-      const mins = diffMins % 60;
-      const durationStr =
-        hours > 0
-          ? mins > 0
-            ? isEn
-              ? `${hours}h ${mins}m`
-              : `${hours}h${String(mins).padStart(2, '0')}`
-            : `${hours}h`
-          : `${mins} min`;
-
-      let group = groups.find(g => g.dateKey === dateKey);
-      if (!group) {
-        group = { dateKey, dayLabel, slots: [] };
-        groups.push(group);
-      }
-      group.slots.push({
-        startStr,
-        endStr,
-        durationStr,
-        calendarLabel: slot.calendarLabel,
-      });
-    }
-
-    return groups;
-  }, [upcomingSlots, now, timezone, lang, dayLabels, isEn]);
+  const groupedBusySlots = useMemo(() => groupSlotsByDay(upcomingSlots), [groupSlotsByDay, upcomingSlots]);
+  const groupedAvailableSlots = useMemo(
+    () => groupSlotsByDay(resolvedAvailableSlots),
+    [groupSlotsByDay, resolvedAvailableSlots]
+  );
 
   return (
     <div className="max-w-3xl mx-auto space-y-8 pb-16">
@@ -305,12 +360,17 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">
           {profile.name}
         </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 font-medium">
-          {profile.role} {profile.company && `• ${profile.company}`}
-        </p>
+        {(profile.role || profile.company) && (
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 font-medium">
+            {[profile.role, profile.company].filter(Boolean).join(' • ')}
+          </p>
+        )}
 
         {/* Large Status Badge Pill */}
-        <div className="mt-6 inline-flex flex-wrap items-center justify-center gap-2.5 px-5 py-2.5 rounded-full border shadow-xs"
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-6 inline-flex flex-wrap items-center justify-center gap-2.5 px-5 py-2.5 rounded-full border shadow-xs"
           style={{
             borderColor: `${availability.badgeColor}40`,
             backgroundColor: `${availability.badgeColor}14`,
@@ -337,6 +397,18 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
             • {availability.subtitle}
           </span>
         </div>
+
+        {syncError && (
+          <div className="mt-3 flex justify-center">
+            <div
+              role="alert"
+              className="max-w-lg inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-xs font-medium text-amber-800 dark:text-amber-200"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>{syncError}</span>
+            </div>
+          </div>
+        )}
 
         {/* Today's RDV summary & multi-calendar breakdown */}
         {(todayRdvLabel || calendars.length > 1) && (
@@ -372,7 +444,11 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
                           ? 'Busy'
                           : 'Occupé'
                         : cal.todayAppointmentsCount > 0
-                        ? isEn
+                        ? profile.mode === 'shop'
+                          ? isEn
+                            ? `${cal.todayAppointmentsCount} booking${cal.todayAppointmentsCount > 1 ? 's' : ''}`
+                            : `${cal.todayAppointmentsCount} rés.`
+                          : isEn
                           ? `${cal.todayAppointmentsCount} appt${cal.todayAppointmentsCount > 1 ? 's' : ''}`
                           : `${cal.todayAppointmentsCount} RDV`
                         : isEn
@@ -396,7 +472,13 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
               className="w-full sm:w-auto px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold shadow-md shadow-indigo-100 dark:shadow-none flex items-center justify-center gap-2 transition-all whitespace-nowrap"
             >
               <Calendar className="w-4 h-4" />
-              {isEn ? 'Book a slot' : "Réserver un créneau dans l'agenda"}
+              {profile.mode === 'shop'
+                ? isEn
+                  ? 'Book online'
+                  : 'Réserver en ligne'
+                : isEn
+                ? 'Book a slot'
+                : "Réserver un créneau dans l'agenda"}
             </a>
           )}
 
@@ -456,23 +538,146 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
             <QrCode className="w-4 h-4 text-slate-500 dark:text-slate-400" />
             <span>QR Code</span>
           </button>
+
+          {canNativeShare && (
+            <button
+              type="button"
+              onClick={handleNativeShare}
+              className="w-full sm:w-auto px-4 py-3 bg-white hover:bg-slate-50 dark:bg-slate-800/60 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
+              title={isEn ? 'Share via device share menu' : 'Partager via le menu de votre appareil'}
+            >
+              <Share2 className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+              <span>{isEn ? 'Share' : 'Partager'}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Upcoming Busy Slots Section (Privacy-Safe) */}
+      {/* Upcoming Available & Busy Slots Section (Privacy-Safe) */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <CalendarCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+            <CalendarCheck
+              className={`w-5 h-5 ${
+                slotsView === 'available'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-indigo-600 dark:text-indigo-400'
+              }`}
+            />
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              {isEn ? 'Upcoming busy slots' : 'Prochains créneaux occupés'}
+              {slotsView === 'available'
+                ? isEn
+                  ? 'Upcoming available slots'
+                  : 'Prochains créneaux disponibles'
+                : isEn
+                ? 'Upcoming busy slots'
+                : 'Prochains créneaux occupés'}
             </h2>
+          </div>
+
+          <div
+            role="group"
+            aria-label={isEn ? 'Slot filter' : 'Filtre des créneaux'}
+            className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800/90 p-1 rounded-xl border border-slate-200/80 dark:border-slate-700 self-start sm:self-auto"
+          >
+            <button
+              type="button"
+              onClick={() => setSlotsView('available')}
+              aria-pressed={slotsView === 'available'}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                slotsView === 'available'
+                  ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <span>{isEn ? 'Available' : 'Disponibles'}</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-80">
+                {resolvedAvailableSlots.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSlotsView('busy')}
+              aria-pressed={slotsView === 'busy'}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                slotsView === 'busy'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <span>{isEn ? 'Busy' : 'Occupés'}</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-80">
+                {upcomingSlots.length}
+              </span>
+            </button>
           </div>
         </div>
 
-        {groupedSlots.length > 0 ? (
+        {slotsView === 'available' ? (
+          groupedAvailableSlots.length > 0 ? (
+            <div className="space-y-4 pt-1">
+              {groupedAvailableSlots.map(group => (
+                <div key={group.dateKey} className="space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <span>{group.dayLabel}</span>
+                    <span className="h-px bg-slate-100 dark:bg-slate-800 flex-1" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {group.slots.map((slot, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/50 hover:bg-emerald-50/80 dark:hover:bg-emerald-950/40 transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                          <div>
+                            <span className="text-xs font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                              {slot.startStr} - {slot.endStr}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>
+                                {profile.mode === 'shop'
+                                  ? isEn
+                                    ? 'Open slot'
+                                    : 'Ouvert'
+                                  : isEn
+                                  ? 'Available'
+                                  : 'Disponible'}
+                              </span>
+                              {slot.raw.isExceptional && (
+                                <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-100/80 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-300/70 dark:border-emerald-700/70 font-semibold text-[10px]">
+                                  {isEn ? 'Exceptional' : 'Exceptionnel'}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-semibold tabular-nums text-emerald-800 dark:text-emerald-200 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-emerald-200/80 dark:border-emerald-800/60 shrink-0">
+                          {slot.durationStr}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="py-6 px-4 text-center rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1">
+              <p className="font-semibold text-slate-700 dark:text-slate-200">
+                {isEn
+                  ? 'No available slots in the next 14 days'
+                  : 'Aucun créneau disponible sur les 14 prochains jours'}
+              </p>
+              <p className="text-slate-400 dark:text-slate-500">
+                {isEn
+                  ? 'All regular working hours are currently closed or booked.'
+                  : 'Toutes les plages habituelles sont actuellement fermées ou réservées.'}
+              </p>
+            </div>
+          )
+        ) : groupedBusySlots.length > 0 ? (
           <div className="space-y-4 pt-1">
-            {groupedSlots.map(group => (
+            {groupedBusySlots.map(group => (
               <div key={group.dateKey} className="space-y-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   <span>{group.dayLabel}</span>
@@ -485,22 +690,22 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
                       className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100/60 dark:hover:bg-slate-800 transition-colors"
                     >
                       <div className="flex items-center gap-2.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-2xs" />
+                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
                         <div>
                           <span className="text-xs font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
                             {slot.startStr} - {slot.endStr}
                           </span>
                           <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                             <span>{isEn ? 'Reserved slot' : 'Créneau réservé'}</span>
-                            {slot.calendarLabel && (
+                            {slot.raw.calendarLabel && (
                               <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70 font-semibold text-[10px]">
-                                {slot.calendarLabel}
+                                {slot.raw.calendarLabel}
                               </span>
                             )}
                           </span>
                         </div>
                       </div>
-                      <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700">
+                      <span className="text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 shrink-0">
                         {slot.durationStr}
                       </span>
                     </div>
@@ -623,6 +828,39 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
           );
         })()}
 
+        {upcomingOpenings.length > 0 && (
+          <div className="pt-2 text-xs text-slate-500 dark:text-slate-400 space-y-1.5 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+              <CalendarCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{isEn ? 'Exceptional openings (30d):' : 'Ouvertures exceptionnelles (30 j) :'}</span>
+            </div>
+            <div className="pl-5 flex flex-wrap gap-2">
+              {upcomingOpenings.map((opening, idx) => {
+                const fmt = (dStr: string) => {
+                  const [, m, d] = dStr.split('-');
+                  return isEn ? `${m}/${d}` : `${d}/${m}`;
+                };
+                const range =
+                  opening.endDate !== opening.startDate
+                    ? `${fmt(opening.startDate)} → ${fmt(opening.endDate)}`
+                    : fmt(opening.startDate);
+                return (
+                  <span
+                    key={`${opening.startDate}-${idx}`}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 text-[11px] text-emerald-900 dark:text-emerald-200"
+                  >
+                    <strong className="font-mono tabular-nums">{range}</strong>
+                    <span className="font-mono tabular-nums text-[10px] opacity-85">
+                      ({formatScheduleTime(opening.start)}–{formatScheduleTime(opening.end)})
+                    </span>
+                    <span>{opening.label}</span>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {upcomingClosures.length > 0 && (
           <div className="pt-2 text-xs text-slate-500 dark:text-slate-400 space-y-1.5 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5 font-medium text-violet-700 dark:text-violet-300">
@@ -700,7 +938,7 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
           </>
         )}
         <a
-          href={`/api/badge.json${isEn ? '?lang=en' : ''}`}
+          href={jsonFeedUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-indigo-600 dark:text-slate-500 dark:hover:text-indigo-400 font-medium transition-colors"

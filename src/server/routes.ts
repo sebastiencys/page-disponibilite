@@ -7,7 +7,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parse } from 'node:url';
 import {
   calculateAvailability,
+  applyCalendarScheduleDirectives,
   getAnonymizedUpcomingSlots,
+  getAnonymizedBusySlotsForDate,
+  getAvailableSlotsForDate,
+  getUpcomingAvailableSlots,
   getCalendarSummaries,
   formatTimeShort,
   getZonedDateParts,
@@ -364,9 +368,9 @@ export async function handleApiRequest(
   const badgeStyle = normalizeBadgeStyle(query.style, 'pill');
   const badgeTheme = normalizeBadgeTheme(query.theme, 'light');
   const badgeLang = normalizeAppLang(query.lang, 'fr');
-  const badgeName = sanitizeQueryField(query.name, effectiveProfile.name);
-  const badgeRole = sanitizeQueryField(query.role, effectiveProfile.role);
-  const badgeCompany = sanitizeQueryField(query.company, effectiveProfile.company);
+  const badgeName = sanitizeQueryField(query.name, effectiveProfile.name, 120, false);
+  const badgeRole = sanitizeQueryField(query.role, effectiveProfile.role, 120, true);
+  const badgeCompany = sanitizeQueryField(query.company, effectiveProfile.company, 120, true);
   const queryFormat = typeof query.format === 'string' ? query.format.trim().toLowerCase() : '';
 
   // 1. Dynamic SVG Badge
@@ -387,10 +391,15 @@ export async function handleApiRequest(
     }
 
     const currentEvents = await resolveCurrentEvents(now);
-    const avail = calculateAvailability(
-      now,
+    const { schedule: resolvedSchedule, events: resolvedEvents } = applyCalendarScheduleDirectives(
       effectiveSchedule,
       currentEvents,
+      serverTimezone
+    );
+    const avail = calculateAvailability(
+      now,
+      resolvedSchedule,
+      resolvedEvents,
       globalStore.override,
       serverTimezone,
       badgeLang,
@@ -404,8 +413,9 @@ export async function handleApiRequest(
       role: badgeRole,
       company: badgeCompany,
       lang: badgeLang,
+      mode: requestMode,
     };
-    const etag = buildBadgeImageEtag('svg', avail, { ...badgeOptions, mode: requestMode });
+    const etag = buildBadgeImageEtag('svg', avail, badgeOptions);
     if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
       serveNotModified(res, etag, 'image/svg+xml; charset=utf-8');
       return true;
@@ -435,10 +445,15 @@ export async function handleApiRequest(
 
     const { events: currentEvents, calendars: syncedCalendars } =
       await resolveCurrentCalendarState(now);
-    const avail = calculateAvailability(
-      now,
+    const { schedule: resolvedSchedule, events: resolvedEvents } = applyCalendarScheduleDirectives(
       effectiveSchedule,
       currentEvents,
+      serverTimezone
+    );
+    const avail = calculateAvailability(
+      now,
+      resolvedSchedule,
+      resolvedEvents,
       globalStore.override,
       serverTimezone,
       badgeLang,
@@ -446,8 +461,8 @@ export async function handleApiRequest(
     );
     const calendarSummaries = getCalendarSummaries(
       now,
-      currentEvents,
-      effectiveSchedule,
+      resolvedEvents,
+      resolvedSchedule,
       serverTimezone,
       syncedCalendars.map(c => ({ id: c.id, label: c.label }))
     );
@@ -459,6 +474,7 @@ export async function handleApiRequest(
       timezone: serverTimezone,
       now,
       lang: badgeLang,
+      mode: requestMode,
       calendars: calendarSummaries,
     });
 
@@ -485,10 +501,15 @@ export async function handleApiRequest(
       if (!isNaN(parsed.getTime())) now = parsed;
     }
     const currentEvents = await resolveCurrentEvents(now);
-    const avail = calculateAvailability(
-      now,
+    const { schedule: resolvedSchedule, events: resolvedEvents } = applyCalendarScheduleDirectives(
       effectiveSchedule,
       currentEvents,
+      serverTimezone
+    );
+    const avail = calculateAvailability(
+      now,
+      resolvedSchedule,
+      resolvedEvents,
       globalStore.override,
       serverTimezone,
       badgeLang,
@@ -502,8 +523,9 @@ export async function handleApiRequest(
       role: badgeRole,
       company: badgeCompany,
       lang: badgeLang,
+      mode: requestMode,
     };
-    const etag = buildBadgeImageEtag('png', avail, { ...badgeOptions, mode: requestMode });
+    const etag = buildBadgeImageEtag('png', avail, badgeOptions);
     if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
       serveNotModified(res, etag, 'image/png');
       return true;
@@ -537,30 +559,47 @@ export async function handleApiRequest(
 
     const { events: currentEvents, calendars: syncedCalendars } =
       await resolveCurrentCalendarState(now, forceRefresh);
-    const avail = calculateAvailability(
-      now,
+    const { schedule: resolvedSchedule, events: resolvedEvents } = applyCalendarScheduleDirectives(
       effectiveSchedule,
       currentEvents,
+      serverTimezone
+    );
+    const avail = calculateAvailability(
+      now,
+      resolvedSchedule,
+      resolvedEvents,
       globalStore.override,
       serverTimezone,
       badgeLang,
       requestMode
     );
     const upcomingSlots = getAnonymizedUpcomingSlots(
-      currentEvents,
+      resolvedEvents,
       now,
       8,
-      effectiveSchedule,
+      resolvedSchedule,
       serverTimezone,
       badgeLang
     );
+    const upcomingAvailableSlots = getUpcomingAvailableSlots(
+      resolvedEvents,
+      now,
+      14,
+      24,
+      resolvedSchedule,
+      serverTimezone
+    );
     const calendarSummaries = getCalendarSummaries(
       now,
-      currentEvents,
-      effectiveSchedule,
+      resolvedEvents,
+      resolvedSchedule,
       serverTimezone,
       syncedCalendars.map(c => ({ id: c.id, label: c.label }))
     );
+
+    const zonedNow = getZonedDateParts(now, serverTimezone);
+    const todayDateStr = `${zonedNow.year}-${String(zonedNow.month).padStart(2, '0')}-${String(zonedNow.day).padStart(2, '0')}`;
+    const includeDaySlots = query.daySlots === '1' || query.daySlots === 'true';
 
     const statusPayload = {
       now: now.toISOString(),
@@ -571,7 +610,28 @@ export async function handleApiRequest(
       calendars: calendarSummaries,
       envCalendars: studioAuthed ? syncedCalendars : [],
       upcomingSlots,
-      schedule: effectiveSchedule,
+      upcomingAvailableSlots,
+      ...(includeDaySlots
+        ? {
+            dayAvailableSlots: getAvailableSlotsForDate(
+              todayDateStr,
+              resolvedEvents,
+              resolvedSchedule,
+              serverTimezone,
+              undefined,
+              true
+            ),
+            dayBusySlots: getAnonymizedBusySlotsForDate(
+              todayDateStr,
+              resolvedEvents,
+              resolvedSchedule,
+              serverTimezone,
+              badgeLang,
+              true
+            ),
+          }
+        : {}),
+      schedule: resolvedSchedule,
       profile: {
         name: effectiveProfile.name,
         role: effectiveProfile.role,
@@ -581,7 +641,6 @@ export async function handleApiRequest(
         mode: requestMode,
       },
     };
-    const zonedNow = getZonedDateParts(now, serverTimezone);
     const etag = computeSemanticWeakEtag({
       ...statusPayload,
       now: undefined,
@@ -720,10 +779,16 @@ function servePng(res: ServerResponse, pngBuffer: Buffer, headOnly = false, etag
   res.end(headOnly ? undefined : pngBuffer);
 }
 
-function sanitizeQueryField(val: unknown, fallback: string, maxLen = 120): string {
+function sanitizeQueryField(
+  val: unknown,
+  fallback: string,
+  maxLen = 120,
+  allowEmpty = false
+): string {
   if (typeof val !== 'string') return fallback;
-  const trimmed = val.trim();
-  return trimmed ? trimmed.slice(0, maxLen) : fallback;
+  const trimmed = val.trim().slice(0, maxLen);
+  if (!trimmed && !allowEmpty) return fallback;
+  return trimmed;
 }
 
 function serveJson(res: ServerResponse, payload: unknown, headOnly = false) {

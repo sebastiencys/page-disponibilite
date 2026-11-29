@@ -169,4 +169,111 @@ test('convertProfileToGranularEnv emits PROFILE_* lines that round-trip through 
   assert.deepEqual(resolved, sourceProfile);
 });
 
+test('convertJsonToEnvOutput validates SCHEDULE_JSON timezones, hours, lunchBreak, bufferMinutes, and closures', () => {
+  // Invalid timezone
+  const badTz = convertJsonToEnvOutput(JSON.stringify({ timezone: 'Mars/Olympus' }), 'SCHEDULE_JSON');
+  assert.equal(badTz.ok, false);
+
+  // Invalid HH:mm hour format
+  const badFormat = convertJsonToEnvOutput(
+    JSON.stringify({ days: { 1: { enabled: true, start: '9h00', end: '18:00' } } }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badFormat.ok, false);
+
+  // start >= end on enabled day
+  const badRange = convertJsonToEnvOutput(
+    JSON.stringify({ days: { 1: { enabled: true, start: '18:00', end: '09:00' } } }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badRange.ok, false);
+
+  // Disabled day with equal or missing hours should not block if valid HH:mm strings aren't reversed on enabled day
+  const validDisabled = convertJsonToEnvOutput(
+    JSON.stringify({ days: { 0: { enabled: false, start: '09:00', end: '09:00' } } }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(validDisabled.ok, true);
+
+  // Invalid lunch break
+  const badLunch = convertJsonToEnvOutput(
+    JSON.stringify({ lunchBreak: { enabled: true, start: '14:00', end: '13:00' } }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badLunch.ok, false);
+
+  // Out-of-bounds bufferMinutes
+  const badBufferNeg = convertJsonToEnvOutput(JSON.stringify({ bufferMinutes: -5 }), 'SCHEDULE_JSON');
+  assert.equal(badBufferNeg.ok, false);
+  const badBufferBig = convertJsonToEnvOutput(JSON.stringify({ bufferMinutes: 300 }), 'SCHEDULE_JSON');
+  assert.equal(badBufferBig.ok, false);
+
+  // Invalid closure calendar date or reversed date range
+  const badClosureDate = convertJsonToEnvOutput(
+    JSON.stringify({ closures: [{ startDate: '2026-02-30', label: 'Invalid' }] }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badClosureDate.ok, false);
+  const badClosureRange = convertJsonToEnvOutput(
+    JSON.stringify({ closures: [{ startDate: '2026-08-20', endDate: '2026-08-10', label: 'Reversed' }] }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badClosureRange.ok, false);
+
+  // Invalid openings (bad date, bad clock format, reversed hours)
+  const badOpeningDate = convertJsonToEnvOutput(
+    JSON.stringify({ openings: [{ startDate: '2026-13-01', label: 'Bad month' }] }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badOpeningDate.ok, false);
+  const badOpeningHours = convertJsonToEnvOutput(
+    JSON.stringify({ openings: [{ startDate: '2026-12-14', start: '18:00', end: '09:00' }] }),
+    'SCHEDULE_JSON'
+  );
+  assert.equal(badOpeningHours.ok, false);
+
+  // Valid opening round-trips via convertScheduleToGranularEnv
+  const scheduleWithOpening: ScheduleConfig = {
+    timezone: 'Europe/Paris',
+    days: {
+      0: { enabled: false, start: '09:00', end: '18:00' },
+      1: { enabled: false, start: '08:30', end: '17:30' },
+      2: { enabled: true, start: '08:30', end: '17:30' },
+      3: { enabled: true, start: '08:30', end: '17:30' },
+      4: { enabled: true, start: '08:30', end: '17:30' },
+      5: { enabled: true, start: '08:30', end: '17:30' },
+      6: { enabled: false, start: '09:00', end: '18:00' },
+    },
+    lunchBreak: { enabled: true, start: '12:30', end: '13:30', label: 'Pause déjeuner' },
+    bufferMinutes: 0,
+    openings: [{ startDate: '2026-12-14', start: '08:30', end: '17:30', label: 'Travail exceptionnel' }],
+    closures: [{ startDate: '2026-12-17', label: 'Congé exceptionnel', type: 'vacation' }],
+  };
+  const granularOpen = convertScheduleToGranularEnv(scheduleWithOpening);
+  assert.ok(granularOpen.lines.includes('SCHEDULE_OPENINGS="2026-12-14|08:30-17:30|Travail exceptionnel"'));
+  const reparsed = resolveScheduleFromEnv(dotenv.parse(granularOpen.envBlock), scheduleWithOpening);
+  assert.deepEqual(reparsed.openings, scheduleWithOpening.openings);
+  assert.deepEqual(reparsed.closures, scheduleWithOpening.closures);
+
+  // Calendar-derived directives (fromCalendar: true) must NOT pollute .env exports
+  const withCalendarDirectives: ScheduleConfig = {
+    ...scheduleWithOpening,
+    openings: [
+      ...(scheduleWithOpening.openings || []),
+      { startDate: '2026-12-21', start: '09:00', end: '17:00', label: 'Travail exceptionnel', fromCalendar: true },
+    ],
+    closures: [
+      ...(scheduleWithOpening.closures || []),
+      { startDate: '2026-12-24', label: 'En congés', type: 'vacation', fromCalendar: true },
+    ],
+  };
+  const exportedStaticOnly = convertScheduleToGranularEnv(withCalendarDirectives);
+  assert.ok(exportedStaticOnly.lines.includes('SCHEDULE_OPENINGS="2026-12-14|08:30-17:30|Travail exceptionnel"'));
+  assert.ok(!exportedStaticOnly.envBlock.includes('2026-12-21'));
+  assert.ok(!exportedStaticOnly.envBlock.includes('2026-12-24'));
+});
+
+
+
+
 

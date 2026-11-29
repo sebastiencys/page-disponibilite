@@ -14,6 +14,7 @@ import {
   type EnvJsonVarName,
   type GranularScheduleEnvResult,
 } from '../lib/envJson.ts';
+import { copyTextToClipboard } from '../lib/clipboard.ts';
 
 interface EnvJsonConverterProps {
   envVarName: EnvJsonVarName;
@@ -47,12 +48,10 @@ export const EnvJsonConverter: React.FC<EnvJsonConverterProps> = ({
   };
 
   const handleCopy = async (text: string, target: 'env' | 'value' | 'granular') => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const copied = await copyTextToClipboard(text);
+    if (copied) {
       setCopiedTarget(target);
       setTimeout(() => setCopiedTarget(null), 2500);
-    } catch {
-      // Ignore clipboard failures in restricted environments
     }
   };
 

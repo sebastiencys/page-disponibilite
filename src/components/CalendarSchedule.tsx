@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   Coffee,
@@ -11,6 +11,7 @@ import {
   Lock,
   FileCode,
   CalendarOff,
+  CalendarCheck2,
 } from 'lucide-react';
 import {
   getEffectiveLunchBreak,
@@ -32,6 +33,8 @@ interface EnvCalendarDisplay {
   lastSync: string | null;
   ok: boolean;
   error?: string;
+  looksFreeBusyOnly?: boolean;
+  directivesCount?: number;
 }
 
 interface CalendarScheduleProps {
@@ -69,19 +72,49 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
 }) => {
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [showIcsHelp, setShowIcsHelp] = useState(false);
+  const syncStatusTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (syncStatusTimeoutRef.current !== null) {
+        window.clearTimeout(syncStatusTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const granularEnvOutput = useMemo(
     () => convertScheduleToGranularEnv(schedule, schedule.timezone),
     [schedule]
   );
 
+  const staticScheduleForEnv = useMemo<ScheduleConfig>(() => {
+    const staticClosures = Array.isArray(schedule.closures)
+      ? schedule.closures.filter(c => !c.fromCalendar)
+      : undefined;
+    const staticOpenings = Array.isArray(schedule.openings)
+      ? schedule.openings.filter(o => !o.fromCalendar)
+      : undefined;
+    return {
+      ...schedule,
+      ...(staticClosures && staticClosures.length > 0 ? { closures: staticClosures } : { closures: undefined }),
+      ...(staticOpenings && staticOpenings.length > 0 ? { openings: staticOpenings } : { openings: undefined }),
+    };
+  }, [schedule]);
+
   const handleSyncSubmit = async () => {
     if (!icsUrl) return;
+    if (syncStatusTimeoutRef.current !== null) {
+      window.clearTimeout(syncStatusTimeoutRef.current);
+      syncStatusTimeoutRef.current = null;
+    }
     try {
       setSyncStatus('Synchronisation en cours...');
       await onSyncIcs(icsUrl);
       setSyncStatus('Synchronisation réussie ! Les disponibilités sont synchronisées.');
-      setTimeout(() => setSyncStatus(null), 4000);
+      syncStatusTimeoutRef.current = window.setTimeout(() => {
+        setSyncStatus(null);
+        syncStatusTimeoutRef.current = null;
+      }, 4000);
     } catch (err: any) {
       setSyncStatus(`Erreur : ${err.message || 'Impossible de charger ce calendrier'}`);
     }
@@ -128,9 +161,9 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
               envVarName="SCHEDULE_JSON"
               title="Exporter ou convertir les horaires (.env / Vercel)"
               description="Collez votre fichier schedule.json (même multi-lignes) pour le compresser en SCHEDULE_JSON, ou basculez vers l'export granulaire SCHEDULE_*."
-              currentObject={schedule}
+              currentObject={staticScheduleForEnv}
               granularEnvOutput={granularEnvOutput}
-              placeholder={`{\n  "timezone": "Europe/Paris",\n  "days": {\n    "1": { "enabled": true, "start": "09:00", "end": "18:00" }\n  },\n  "lunchBreak": { "enabled": true, "start": "12:30", "end": "13:30", "label": "Pause déjeuner" }\n}`}
+              placeholder={`{\n  "timezone": "Europe/Paris",\n  "days": {\n    "1": { "enabled": false, "start": "08:30", "end": "17:30" }\n  },\n  "lunchBreak": { "enabled": true, "start": "12:30", "end": "13:30", "label": "Pause déjeuner" },\n  "openings": [{ "startDate": "2026-12-14", "start": "08:30", "end": "17:30", "label": "Travail exceptionnel" }],\n  "closures": [{ "startDate": "2026-12-17", "label": "Congé", "type": "vacation" }]\n}`}
             />
 
             <div className="space-y-2.5">
@@ -274,6 +307,11 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                         <span className="font-semibold text-violet-950 dark:text-violet-100 truncate">
                           {closure.label || (closure.type === 'vacation' ? 'Congés' : 'Jour férié')}
                         </span>
+                        {closure.fromCalendar && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 dark:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 shrink-0">
+                            Via agenda
+                          </span>
+                        )}
                         {closure.annual && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-100 dark:bg-violet-900/70 text-violet-700 dark:text-violet-300 shrink-0">
                             Annuel
@@ -289,15 +327,94 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
               </div>
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Aucune fermeture planifiée. Ajoutez vos jours fériés ou congés via la variable{' '}
+                Aucune fermeture planifiée. Créez simplement un événement journée entière nommé{' '}
+                <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-slate-700 dark:text-slate-200">
+                  [Congés]
+                </code>{' '}
+                ou{' '}
+                <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-slate-700 dark:text-slate-200">
+                  [Off]
+                </code>{' '}
+                directement dans votre agenda (sans toucher au <code className="font-mono">.env</code>), ou configurez{' '}
                 <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-slate-700 dark:text-slate-200">
                   SCHEDULE_CLOSURES
-                </code>{' '}
-                dans <code className="font-mono">.env</code> ou le tableau{' '}
+                </code>
+                .
+              </p>
+            )}
+          </div>
+
+          {/* Exceptional Openings Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarCheck2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Ouvertures exceptionnelles</h3>
+              </div>
+              <span
+                className="text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700"
+                title="Configurable via SCHEDULE_OPENINGS / SCHEDULE_JSON (.env) ou config/schedule.json"
+              >
+                SCHEDULE_OPENINGS / JSON
+              </span>
+            </div>
+
+            {Array.isArray(schedule.openings) && schedule.openings.length > 0 ? (
+              <div className="space-y-2">
+                {schedule.openings.map((opening, idx) => {
+                  const rangeLabel =
+                    opening.endDate && opening.endDate !== opening.startDate
+                      ? `${opening.startDate} → ${opening.endDate}`
+                      : opening.startDate;
+                  const hoursLabel =
+                    opening.start && opening.end
+                      ? `${opening.start.replace(':', 'h')} - ${opening.end.replace(':', 'h')}`
+                      : null;
+                  return (
+                    <div
+                      key={`${opening.startDate}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-semibold text-emerald-950 dark:text-emerald-100 truncate">
+                          {opening.label || 'Ouverture exceptionnelle'}
+                        </span>
+                        {opening.fromCalendar && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 dark:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 shrink-0">
+                            Via agenda
+                          </span>
+                        )}
+                        {opening.annual && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 shrink-0">
+                            Annuel
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {hoursLabel && (
+                          <span className="font-mono font-semibold tabular-nums text-emerald-800 dark:text-emerald-200 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/70">
+                            {hoursLabel}
+                          </span>
+                        )}
+                        <span className="font-mono font-semibold tabular-nums text-emerald-800 dark:text-emerald-200 bg-white dark:bg-slate-900 px-2.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/70">
+                          {rangeLabel}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Aucune ouverture exceptionnelle planifiée. Créez directement dans votre agenda un événement nommé{' '}
                 <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-slate-700 dark:text-slate-200">
-                  &quot;closures&quot;
+                  [Travail]
                 </code>{' '}
-                de <code className="font-mono">SCHEDULE_JSON</code> / <code className="font-mono">config/schedule.json</code>.
+                ou{' '}
+                <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-slate-700 dark:text-slate-200">
+                  [Ouvert]
+                </code>{' '}
+                (horaire ou journée entière, même en mode « Libre »), sans toucher au <code className="font-mono">.env</code>. Les réunions en cours gardent toujours la priorité au 1er plan.
               </p>
             )}
           </div>
@@ -325,6 +442,28 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
               Pour calculer automatiquement votre statut en fonction de vos vrais rendez-vous, 
               le serveur analyse votre flux iCal. <strong>Aucun titre de rendez-vous n'est stocké ni exposé au public</strong>.
             </p>
+
+            {/* Direct calendar directives tip */}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
+              <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                <CalendarCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Pilotage direct depuis votre agenda (sans éditer le .env)
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                Créez un événement avec{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Travail]</code>{' '}
+                ou{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Ouvert]</code>{' '}
+                (ex. <code className="font-mono">[Travail 08:30-17:30]</code> ou journée entière) pour ouvrir un jour habituellement off, et{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Congés]</code>{' '}
+                /{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Off]</code>{' '}
+                pour poser un jour d’absence. Vos réunions réelles restent toujours prioritaires au 1er plan.
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Important : les balises texte nécessitent un flux iCal avec titres visibles (Google : <strong>Adresse secrète au format iCal</strong> ; Outlook/M365 : <strong>« Peut afficher les titres et les emplacements »</strong> ou <strong>« tous les détails »</strong>). Si votre organisation masque les titres (« Disponible/Occupé » uniquement), vous pouvez utiliser côté Outlook les statuts <strong>« Travaille ailleurs »</strong> (jour normalement off) et <strong>« Absent(e) du bureau »</strong> (jour de congé).
+              </p>
+            </div>
 
             {/* Secure Env Banner */}
             {hasEnvCalendar ? (
@@ -372,6 +511,16 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                               ? `${cal.eventCount} événements`
                               : `Erreur de synchro${cal.error ? ` (${cal.error})` : ''}`}
                           </span>
+                          {cal.ok && cal.looksFreeBusyOnly && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                              Titres masqués (Occupé uniquement)
+                            </span>
+                          )}
+                          {cal.ok && !cal.looksFreeBusyOnly && (cal.directivesCount ?? 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200">
+                              {cal.directivesCount} balise{(cal.directivesCount ?? 0) > 1 ? 's' : ''} agenda
+                            </span>
+                          )}
                           {cal.lastSync && (
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                               à {formatTimeShort(new Date(cal.lastSync), schedule.timezone || 'Europe/Paris')}
@@ -381,6 +530,15 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {envCalendars.some(c => c.ok && c.looksFreeBusyOnly) && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800/70 text-[11px] text-amber-950 dark:text-amber-100 flex items-start gap-2.5 leading-relaxed">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <strong>Titres d’événements masqués par votre fournisseur d’agenda :</strong> ce flux iCal ne renvoie que des libellés génériques (« Disponible » / « Occupé »). Les balises <code className="font-mono font-semibold">[Travail]</code> et <code className="font-mono font-semibold">[Off]</code> ne peuvent donc pas être lues. Dans Outlook/M365, publiez le calendrier avec <strong>« Peut afficher les titres et les emplacements »</strong> (ou <strong>« tous les détails »</strong>) ; sur Google, utilisez l’<strong>Adresse secrète au format iCal</strong>. Sinon, sur Outlook sans titres, utilisez le statut <strong>« Travaille ailleurs »</strong> pour ouvrir un jour off et <strong>« Absent(e) du bureau »</strong> pour poser un congé.
+                    </div>
                   </div>
                 )}
 
@@ -443,6 +601,8 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
 
             {syncStatus && (
               <div
+                role="status"
+                aria-live="polite"
                 className={`p-3 rounded-lg text-xs font-medium flex items-center gap-2 ${
                   syncStatus.startsWith('Erreur')
                     ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/70'
@@ -459,18 +619,27 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
             )}
 
             {showIcsHelp && (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 space-y-2 mt-2">
-                <div className="font-bold flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                  Comment trouver votre adresse secrète Google Calendar :
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 space-y-3 mt-2">
+                <div className="space-y-1.5">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    Google Calendar :
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1">
+                    <li>Ouvrez Google Calendar &gt; <strong>⋮</strong> à côté de votre agenda &gt; <strong>Paramètres et partage</strong>.</li>
+                    <li>Dans <strong>Intégrer l'agenda</strong>, copiez <strong>« Adresse secrète au format iCal »</strong>.</li>
+                  </ol>
                 </div>
-                <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1">
-                  <li>Ouvrez Google Calendar sur votre ordinateur.</li>
-                  <li>Dans la colonne de gauche, survolez votre agenda principal &gt; cliquez sur les 3 points (<strong>⋮</strong>) &gt; <strong>Paramètres et partage</strong>.</li>
-                  <li>Faites défiler jusqu'à la section <strong>"Intégrer l'agenda"</strong>.</li>
-                  <li>Copiez le lien intitulé <strong>"Adresse secrète au format iCal"</strong>.</li>
-                  <li>Ajoutez-le dans votre <code>.env</code> ou sur Vercel avec le nom <code>CALENDAR_ICS_URL</code> !</li>
-                </ol>
+                <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    Outlook / Microsoft 365 :
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1">
+                    <li>Ouvrez Outlook Web &gt; <strong>Paramètres</strong> &gt; <strong>Calendrier</strong> &gt; <strong>Calendriers partagés</strong> &gt; <strong>Publier un calendrier</strong>.</li>
+                    <li>Sélectionnez votre calendrier et l’autorisation <strong>« Peut afficher tous les détails »</strong> (ou <strong>« Peut afficher les titres et les emplacements »</strong>) pour que <code className="font-mono">[Travail]</code> / <code className="font-mono">[Off]</code> soient lus, puis copiez le lien <strong>ICS</strong> dans <code className="font-mono">CALENDAR_ICS_URL</code>.</li>
+                  </ol>
+                </div>
               </div>
             )}
           </div>

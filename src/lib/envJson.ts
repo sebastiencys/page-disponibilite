@@ -54,7 +54,233 @@ function sanitizePersonalObject(raw: Record<string, unknown>): Record<string, un
   return result;
 }
 
-const RECOGNIZED_SCHEDULE_KEYS = ['timezone', 'days', 'lunchBreak', 'bufferMinutes', 'closures'];
+const RECOGNIZED_SCHEDULE_KEYS = ['timezone', 'days', 'lunchBreak', 'bufferMinutes', 'closures', 'openings'];
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE_EXPR_REGEX = /^(?:\d{4}-)?(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+function parseHhMmToMinutes(value: string): number {
+  const [h, m] = value.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function isValidTimeZone(timeZone: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidCalendarDateExpr(expr: string): boolean {
+  if (!DATE_EXPR_REGEX.test(expr)) return false;
+  const parts = expr.split('-').map(Number);
+  const year = parts.length === 3 ? parts[0] : 2024;
+  const month = parts.length === 3 ? parts[1] : parts[0];
+  const day = parts.length === 3 ? parts[2] : parts[1];
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+function validateScheduleObject(raw: Record<string, unknown>): string | null {
+  if ('timezone' in raw && raw.timezone !== undefined) {
+    if (typeof raw.timezone !== 'string' || !raw.timezone.trim() || !isValidTimeZone(raw.timezone.trim())) {
+      return 'Fuseau horaire IANA invalide dans "timezone" (ex. "Europe/Paris", "Indian/Reunion").';
+    }
+  }
+
+  if ('days' in raw && raw.days !== undefined) {
+    if (!isPlainObject(raw.days)) {
+      return 'Le champ "days" doit être un objet indexé de "0" (dimanche) à "6" (samedi).';
+    }
+    for (const [dayKey, dayConf] of Object.entries(raw.days)) {
+      if (!/^[0-6]$/.test(dayKey)) {
+        return `Clé de jour invalide dans "days" : "${dayKey}" (attendu : "0" à "6").`;
+      }
+      if (!isPlainObject(dayConf)) {
+        return `Configuration invalide pour le jour "${dayKey}" dans "days".`;
+      }
+      if ('enabled' in dayConf && dayConf.enabled !== undefined && typeof dayConf.enabled !== 'boolean') {
+        return `Le champ "enabled" du jour "${dayKey}" doit être un booléen (true/false).`;
+      }
+      if ('start' in dayConf && dayConf.start !== undefined) {
+        if (typeof dayConf.start !== 'string' || !TIME_HHMM_REGEX.test(dayConf.start)) {
+          return `Heure de début invalide pour le jour "${dayKey}" : format HH:mm attendu (ex. "09:00").`;
+        }
+      }
+      if ('end' in dayConf && dayConf.end !== undefined) {
+        if (typeof dayConf.end !== 'string' || !TIME_HHMM_REGEX.test(dayConf.end)) {
+          return `Heure de fin invalide pour le jour "${dayKey}" : format HH:mm attendu (ex. "18:00").`;
+        }
+      }
+      if (
+        dayConf.enabled !== false &&
+        typeof dayConf.start === 'string' &&
+        typeof dayConf.end === 'string' &&
+        parseHhMmToMinutes(dayConf.start) >= parseHhMmToMinutes(dayConf.end)
+      ) {
+        return `Plage horaire invalide pour le jour "${dayKey}" : l’heure de début (${dayConf.start}) doit précéder l’heure de fin (${dayConf.end}).`;
+      }
+    }
+  }
+
+  if ('lunchBreak' in raw && raw.lunchBreak !== undefined) {
+    if (!isPlainObject(raw.lunchBreak)) {
+      return 'Le champ "lunchBreak" doit être un objet.';
+    }
+    const lb = raw.lunchBreak;
+    if ('enabled' in lb && lb.enabled !== undefined && typeof lb.enabled !== 'boolean') {
+      return 'Le champ "lunchBreak.enabled" doit être un booléen (true/false).';
+    }
+    if ('start' in lb && lb.start !== undefined) {
+      if (typeof lb.start !== 'string' || !TIME_HHMM_REGEX.test(lb.start)) {
+        return 'Heure de début invalide dans "lunchBreak.start" : format HH:mm attendu (ex. "12:30").';
+      }
+    }
+    if ('end' in lb && lb.end !== undefined) {
+      if (typeof lb.end !== 'string' || !TIME_HHMM_REGEX.test(lb.end)) {
+        return 'Heure de fin invalide dans "lunchBreak.end" : format HH:mm attendu (ex. "13:30").';
+      }
+    }
+    if (
+      lb.enabled === true &&
+      typeof lb.start === 'string' &&
+      typeof lb.end === 'string' &&
+      parseHhMmToMinutes(lb.start) >= parseHhMmToMinutes(lb.end)
+    ) {
+      return `Pause déjeuner invalide : l’heure de début (${lb.start}) doit précéder l’heure de fin (${lb.end}).`;
+    }
+    if ('days' in lb && lb.days !== undefined) {
+      if (!isPlainObject(lb.days)) {
+        return 'Le champ "lunchBreak.days" doit être un objet indexé de "0" à "6".';
+      }
+      for (const [dayKey, ov] of Object.entries(lb.days)) {
+        if (!/^[0-6]$/.test(dayKey)) {
+          return `Clé de jour invalide dans "lunchBreak.days" : "${dayKey}" (attendu : "0" à "6").`;
+        }
+        if (!isPlainObject(ov)) {
+          return `Configuration invalide dans "lunchBreak.days.${dayKey}".`;
+        }
+        if ('enabled' in ov && ov.enabled !== undefined && typeof ov.enabled !== 'boolean') {
+          return `Le champ "enabled" de "lunchBreak.days.${dayKey}" doit être un booléen.`;
+        }
+        if ('start' in ov && ov.start !== undefined) {
+          if (typeof ov.start !== 'string' || !TIME_HHMM_REGEX.test(ov.start)) {
+            return `Heure de début invalide dans "lunchBreak.days.${dayKey}" : format HH:mm attendu.`;
+          }
+        }
+        if ('end' in ov && ov.end !== undefined) {
+          if (typeof ov.end !== 'string' || !TIME_HHMM_REGEX.test(ov.end)) {
+            return `Heure de fin invalide dans "lunchBreak.days.${dayKey}" : format HH:mm attendu.`;
+          }
+        }
+        if (
+          ov.enabled !== false &&
+          typeof ov.start === 'string' &&
+          typeof ov.end === 'string' &&
+          parseHhMmToMinutes(ov.start) >= parseHhMmToMinutes(ov.end)
+        ) {
+          return `Pause déjeuner invalide pour le jour "${dayKey}" : l’heure de début (${ov.start}) doit précéder l’heure de fin (${ov.end}).`;
+        }
+      }
+    }
+  }
+
+  if ('bufferMinutes' in raw && raw.bufferMinutes !== undefined) {
+    if (
+      typeof raw.bufferMinutes !== 'number' ||
+      !Number.isFinite(raw.bufferMinutes) ||
+      raw.bufferMinutes < 0 ||
+      raw.bufferMinutes > 240
+    ) {
+      return 'Le champ "bufferMinutes" doit être un nombre compris entre 0 et 240 minutes.';
+    }
+  }
+
+  if ('closures' in raw && raw.closures !== undefined) {
+    if (!Array.isArray(raw.closures)) {
+      return 'Le champ "closures" doit être un tableau de périodes de fermeture.';
+    }
+    for (let i = 0; i < raw.closures.length; i++) {
+      const c = raw.closures[i];
+      if (!isPlainObject(c)) {
+        return `Fermeture #${i + 1} invalide dans "closures" : objet attendu.`;
+      }
+      if (typeof c.startDate !== 'string' || !isValidCalendarDateExpr(c.startDate.trim())) {
+        return `Date "startDate" invalide dans closures[${i}] (format YYYY-MM-DD ou MM-DD attendu).`;
+      }
+      if ('endDate' in c && c.endDate !== undefined && c.endDate !== '') {
+        if (typeof c.endDate !== 'string' || !isValidCalendarDateExpr(c.endDate.trim())) {
+          return `Date "endDate" invalide dans closures[${i}] (format YYYY-MM-DD ou MM-DD attendu).`;
+        }
+        const s = c.startDate.trim();
+        const e = c.endDate.trim();
+        if (s.length === e.length && s > e) {
+          return `Période invalide dans closures[${i}] : startDate (${s}) est postérieure à endDate (${e}).`;
+        }
+      }
+      if ('type' in c && c.type !== undefined && c.type !== 'holiday' && c.type !== 'vacation') {
+        return `Type de fermeture invalide dans closures[${i}] (attendu : "holiday" ou "vacation").`;
+      }
+      if ('annual' in c && c.annual !== undefined && typeof c.annual !== 'boolean') {
+        return `Le champ "annual" dans closures[${i}] doit être un booléen (true/false).`;
+      }
+    }
+  }
+
+  if ('openings' in raw && raw.openings !== undefined) {
+    if (!Array.isArray(raw.openings)) {
+      return 'Le champ "openings" doit être un tableau d’ouvertures exceptionnelles.';
+    }
+    for (let i = 0; i < raw.openings.length; i++) {
+      const o = raw.openings[i];
+      if (!isPlainObject(o)) {
+        return `Ouverture #${i + 1} invalide dans "openings" : objet attendu.`;
+      }
+      if (typeof o.startDate !== 'string' || !isValidCalendarDateExpr(o.startDate.trim())) {
+        return `Date "startDate" invalide dans openings[${i}] (format YYYY-MM-DD ou MM-DD attendu).`;
+      }
+      if ('endDate' in o && o.endDate !== undefined && o.endDate !== '') {
+        if (typeof o.endDate !== 'string' || !isValidCalendarDateExpr(o.endDate.trim())) {
+          return `Date "endDate" invalide dans openings[${i}] (format YYYY-MM-DD ou MM-DD attendu).`;
+        }
+        const s = o.startDate.trim();
+        const e = o.endDate.trim();
+        if (s.length === e.length && s > e) {
+          return `Période invalide dans openings[${i}] : startDate (${s}) est postérieure à endDate (${e}).`;
+        }
+      }
+      if ('start' in o && o.start !== undefined && o.start !== '') {
+        if (typeof o.start !== 'string' || !TIME_HHMM_REGEX.test(o.start.trim())) {
+          return `Heure de début invalide dans openings[${i}] : format HH:mm attendu (ex. "08:30").`;
+        }
+      }
+      if ('end' in o && o.end !== undefined && o.end !== '') {
+        if (typeof o.end !== 'string' || !TIME_HHMM_REGEX.test(o.end.trim())) {
+          return `Heure de fin invalide dans openings[${i}] : format HH:mm attendu (ex. "17:30").`;
+        }
+      }
+      if (
+        typeof o.start === 'string' &&
+        o.start.trim() &&
+        typeof o.end === 'string' &&
+        o.end.trim() &&
+        parseHhMmToMinutes(o.start.trim()) >= parseHhMmToMinutes(o.end.trim())
+      ) {
+        return `Plage horaire invalide dans openings[${i}] : l’heure de début (${o.start}) doit précéder l’heure de fin (${o.end}).`;
+      }
+      if ('annual' in o && o.annual !== undefined && typeof o.annual !== 'boolean') {
+        return `Le champ "annual" dans openings[${i}] doit être un booléen (true/false).`;
+      }
+    }
+  }
+
+  return null;
+}
 
 /**
  * Validates and transforms any formatted JSON string into a single-line env-safe value
@@ -105,7 +331,14 @@ export function convertJsonToEnvOutput(
       return {
         ok: false,
         error:
-          'Aucune clé d’horaires reconnue (attendu : timezone, days, lunchBreak, bufferMinutes, closures).',
+          'Aucune clé d’horaires reconnue (attendu : timezone, days, lunchBreak, bufferMinutes, closures, openings).',
+      };
+    }
+    const scheduleError = validateScheduleObject(parsed);
+    if (scheduleError) {
+      return {
+        ok: false,
+        error: scheduleError,
       };
     }
     normalizedObj = parsed;
@@ -267,10 +500,10 @@ export function convertScheduleToGranularEnv(
     lines.push(`SCHEDULE_BUFFER_MINUTES="${bufferMinutes}"`);
   }
 
-  // Closures
+  // Closures (static rules only; calendar-derived directives come dynamically from synced ICS)
   if (Array.isArray(schedule.closures) && schedule.closures.length > 0) {
     const serialized = schedule.closures
-      .filter(c => c && typeof c.startDate === 'string' && c.startDate.trim())
+      .filter(c => c && !c.fromCalendar && typeof c.startDate === 'string' && c.startDate.trim())
       .map(c => {
         const start = c.startDate.trim();
         const end = c.endDate?.trim();
@@ -284,6 +517,30 @@ export function convertScheduleToGranularEnv(
       });
     if (serialized.length > 0) {
       lines.push(`SCHEDULE_CLOSURES=${formatDoubleQuotedEnvValue(serialized.join('; '))}`);
+    }
+  }
+
+  // Exceptional openings (static rules only; calendar-derived directives come dynamically from synced ICS)
+  if (Array.isArray(schedule.openings) && schedule.openings.length > 0) {
+    const serializedOpenings = schedule.openings
+      .filter(o => o && !o.fromCalendar && typeof o.startDate === 'string' && o.startDate.trim())
+      .map(o => {
+        const start = o.startDate.trim();
+        const end = o.endDate?.trim();
+        const dateExpr = end && end !== start ? `${start}..${end}` : start;
+        const tokens = [dateExpr];
+        const rangeStart = o.start?.trim();
+        const rangeEnd = o.end?.trim();
+        if (rangeStart && rangeEnd) {
+          tokens.push(`${rangeStart}-${rangeEnd}`);
+        }
+        const cleanLabel = o.label?.replace(/[|;]/g, ' ').trim();
+        if (cleanLabel) tokens.push(cleanLabel);
+        if (o.annual) tokens.push('annual');
+        return tokens.join('|');
+      });
+    if (serializedOpenings.length > 0) {
+      lines.push(`SCHEDULE_OPENINGS=${formatDoubleQuotedEnvValue(serializedOpenings.join('; '))}`);
     }
   }
 

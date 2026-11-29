@@ -246,3 +246,82 @@ test('summarizeSyncError redacts secret URLs and populates SyncedCalendarInfo.er
     clearCalendarSyncCacheForTests();
   }
 });
+
+test('inspectCalendarFeedDiagnostics flags free/busy-only feeds and counts calendar directives without exposing titles', async () => {
+  const { inspectCalendarFeedDiagnostics } = await import('./calendarSync.ts');
+
+  assert.deepEqual(
+    inspectCalendarFeedDiagnostics([
+      {
+        id: '1',
+        title: 'Occupé',
+        start: '2026-12-14T06:00:00.000Z',
+        end: '2026-12-14T07:00:00.000Z',
+        isBusy: true,
+      },
+      {
+        id: '2',
+        title: 'Busy',
+        start: '2026-12-16T09:00:00.000Z',
+        end: '2026-12-16T09:30:00.000Z',
+        isBusy: true,
+      },
+    ]),
+    { looksFreeBusyOnly: true, directivesCount: 0 }
+  );
+
+  assert.deepEqual(
+    inspectCalendarFeedDiagnostics([
+      {
+        id: '1',
+        title: '[Travail]',
+        start: '2026-12-14T00:00:00.000Z',
+        end: '2026-12-15T00:00:00.000Z',
+        isAllDay: true,
+        isBusy: false,
+      },
+      {
+        id: '2',
+        title: '[Off]',
+        start: '2026-12-17T00:00:00.000Z',
+        end: '2026-12-18T00:00:00.000Z',
+        isAllDay: true,
+        isBusy: false,
+      },
+      {
+        id: '3',
+        title: 'Réunion 10h',
+        start: '2026-12-14T06:00:00.000Z',
+        end: '2026-12-14T07:00:00.000Z',
+        isBusy: true,
+      },
+    ]),
+    { looksFreeBusyOnly: false, directivesCount: 2 }
+  );
+
+  // Outlook Free/Busy-only feed using "Travaille ailleurs" / "Absent du bureau" fallback statuses
+  assert.deepEqual(
+    inspectCalendarFeedDiagnostics([
+      {
+        id: 'ms-1',
+        title: 'Travaille ailleurs',
+        start: '2026-12-14T00:00:00.000Z',
+        end: '2026-12-15T00:00:00.000Z',
+        isAllDay: true,
+        isBusy: false,
+        msBusyStatus: 'WORKINGELSEWHERE',
+      },
+      {
+        id: 'ms-2',
+        title: 'Absent du bureau',
+        start: '2026-12-17T00:00:00.000Z',
+        end: '2026-12-18T00:00:00.000Z',
+        isAllDay: true,
+        isBusy: true,
+        msBusyStatus: 'OOF',
+      },
+    ]),
+    { looksFreeBusyOnly: true, directivesCount: 2 }
+  );
+});
+

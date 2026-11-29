@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Radio, Calendar, Sparkles, HelpCircle, ArrowLeft, Clock, Sliders, Lock, Sun, Moon, AlertTriangle } from 'lucide-react';
 import { type AppLang, type AvailabilityResult, DEFAULT_PROFILE } from '../lib/availability.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
@@ -38,12 +38,29 @@ export const Header: React.FC<HeaderProps> = ({
   const isPublicEn = isPublicOrLocked && lang === 'en';
   const tzCity = timezone.split('/')[1]?.replace('_', ' ') || timezone;
 
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   const tabs = [
     { id: 'signature', label: 'Générateur de Signature', icon: Sparkles },
     { id: 'simulator', label: 'Simulateur', icon: Sliders },
     { id: 'schedule', label: 'Horaires & Agenda', icon: Calendar },
     { id: 'guide', label: 'Guide & Astuces', icon: HelpCircle },
   ];
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = tabs.length - 1;
+
+    if (nextIndex !== null) {
+      e.preventDefault();
+      const targetTab = tabs[nextIndex];
+      onSelectTab(targetTab.id);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  };
 
   const renderThemeToggle = () => {
     if (!onToggleTheme) return null;
@@ -241,13 +258,25 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Navigation Tabs for Owner */}
-        <div className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto py-2 -mb-px scrollbar-none border-t border-slate-100 dark:border-slate-800">
-          {tabs.map(tab => {
+        <div
+          role="tablist"
+          aria-label="Navigation du Studio"
+          className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto py-2 -mb-px scrollbar-none border-t border-slate-100 dark:border-slate-800"
+        >
+          {tabs.map((tab, index) => {
             const Icon = tab.icon;
             const isActive = currentTab === tab.id;
             return (
               <button
                 key={tab.id}
+                ref={el => {
+                  tabRefs.current[index] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
+                onKeyDown={e => handleTabKeyDown(e, index)}
                 onClick={() => onSelectTab(tab.id)}
                 className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   isActive
