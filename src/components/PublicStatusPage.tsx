@@ -108,7 +108,7 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [slotsView, setSlotsView] = useState<'available' | 'busy'>('available');
+  const [slotsView, setSlotsView] = useState<'available' | 'busy'>('busy');
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const isEn = lang === 'en';
@@ -582,21 +582,6 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
           >
             <button
               type="button"
-              onClick={() => setSlotsView('available')}
-              aria-pressed={slotsView === 'available'}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                slotsView === 'available'
-                  ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-2xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <span>{isEn ? 'Available' : 'Disponibles'}</span>
-              <span className="font-mono tabular-nums text-[11px] opacity-80">
-                {resolvedAvailableSlots.length}
-              </span>
-            </button>
-            <button
-              type="button"
               onClick={() => setSlotsView('busy')}
               aria-pressed={slotsView === 'busy'}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
@@ -608,6 +593,21 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
               <span>{isEn ? 'Busy' : 'Occupés'}</span>
               <span className="font-mono tabular-nums text-[11px] opacity-80">
                 {upcomingSlots.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSlotsView('available')}
+              aria-pressed={slotsView === 'available'}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                slotsView === 'available'
+                  ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <span>{isEn ? 'Available' : 'Disponibles'}</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-80">
+                {resolvedAvailableSlots.length}
               </span>
             </button>
           </div>
@@ -832,7 +832,15 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
           <div className="pt-2 text-xs text-slate-500 dark:text-slate-400 space-y-1.5 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
               <CalendarCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>{isEn ? 'Exceptional openings (30d):' : 'Ouvertures exceptionnelles (30 j) :'}</span>
+              <span>
+                {isShopMode
+                  ? isEn
+                    ? 'Exceptional openings (30d):'
+                    : 'Ouvertures exceptionnelles (30 j) :'
+                  : isEn
+                  ? 'Exceptional working days (30d):'
+                  : 'Jours travaillés exceptionnels (30 j) :'}
+              </span>
             </div>
             <div className="pl-5 flex flex-wrap gap-2">
               {upcomingOpenings.map((opening, idx) => {
@@ -850,10 +858,12 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
                     className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 text-[11px] text-emerald-900 dark:text-emerald-200"
                   >
                     <strong className="font-mono tabular-nums">{range}</strong>
-                    <span className="font-mono tabular-nums text-[10px] opacity-85">
-                      ({formatScheduleTime(opening.start)}–{formatScheduleTime(opening.end)})
-                    </span>
-                    <span>{opening.label}</span>
+                    {!opening.isAllDay && (
+                      <span className="font-mono tabular-nums text-[10px] opacity-85">
+                        ({formatScheduleTime(opening.start)}–{formatScheduleTime(opening.end)})
+                      </span>
+                    )}
+                    {opening.label && <span>{opening.label}</span>}
                   </span>
                 );
               })}
@@ -865,7 +875,15 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
           <div className="pt-2 text-xs text-slate-500 dark:text-slate-400 space-y-1.5 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-1.5 font-medium text-violet-700 dark:text-violet-300">
               <CalendarOff className="w-3.5 h-3.5 text-violet-500 dark:text-violet-400 shrink-0" />
-              <span>{isEn ? 'Upcoming closures / leave (30d):' : 'Prochaines fermetures / congés (30 j) :'}</span>
+              <span>
+                {isShopMode
+                  ? isEn
+                    ? 'Upcoming closures (30d):'
+                    : 'Prochaines fermetures (30 j) :'
+                  : isEn
+                  ? 'Upcoming leave / time off (30d):'
+                  : 'Prochains congés / absences (30 j) :'}
+              </span>
             </div>
             <div className="pl-5 flex flex-wrap gap-2">
               {upcomingClosures.map((closure, idx) => {
@@ -883,7 +901,7 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
                     className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-950/50 border border-violet-200/80 dark:border-violet-800/60 text-[11px] text-violet-900 dark:text-violet-200"
                   >
                     <strong className="font-mono tabular-nums">{range}</strong>
-                    <span>{closure.label}</span>
+                    {closure.label && <span>{closure.label}</span>}
                   </span>
                 );
               })}

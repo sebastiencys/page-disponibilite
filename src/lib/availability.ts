@@ -1302,60 +1302,125 @@ export function getEffectiveDaySchedule(
 }
 
 export type CalendarDirectiveMatch =
-  | { kind: 'opening'; label: string; start?: string; end?: string }
-  | { kind: 'closure'; type: 'holiday' | 'vacation'; label: string };
+  | { kind: 'opening'; label?: string; start?: string; end?: string }
+  | { kind: 'closure'; type: 'holiday' | 'vacation'; label?: string };
 
-function normalizeDirectiveToken(raw: string): string {
+function cleanDirectiveLabelText(raw: string): string {
   return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
+    .replace(/^[\s:\-–—/|,.]+/, '')
+    .replace(/[\s:\-–—/|]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function extractLeadingTimeRangeAndLabel(raw: string): {
+  start?: string;
+  end?: string;
+  label?: string;
+} {
+  const trimmed = cleanDirectiveLabelText(raw);
+  if (!trimmed) return {};
+  const exactRange = parseTimeRangeEnv(trimmed);
+  if (exactRange) {
+    return { start: exactRange.start, end: exactRange.end };
+  }
+  const leadingRangeMatch = trimmed.match(
+    /^(\d{1,2}(?:\s*(?::|h)\s*\d{0,2})?\s*(?:-|–|->|\/|to|à)\s*\d{1,2}(?:\s*(?::|h)\s*\d{0,2})?)(?:[\s:\-–—/|]+(.+))$/i
+  );
+  if (leadingRangeMatch) {
+    const parsedRange = parseTimeRangeEnv(leadingRangeMatch[1]);
+    if (parsedRange) {
+      const restLabel = cleanDirectiveLabelText(leadingRangeMatch[2] || '');
+      return {
+        start: parsedRange.start,
+        end: parsedRange.end,
+        ...(restLabel ? { label: restLabel } : {}),
+      };
+    }
+  }
+  return { label: trimmed };
+}
+
 function matchDirectiveKeyword(token: string): CalendarDirectiveMatch | null {
-  const clean = normalizeDirectiveToken(token)
-    .replace(/^#?dispolive\s*[:\-]\s*/i, '')
+  const clean = token
+    .normalize('NFC')
+    .trim()
+    .replace(/^#?dispolive\s*[:\-_]\s*/i, '')
     .replace(/^[:\-\s]+|[:\-\s]+$/g, '')
     .trim();
 
   if (!clean) return null;
 
   const openingMatch = clean.match(
-    /^(ouverture(?:\s+exceptionnelle)?|ouvert|open|travail(?:\s+exceptionnel)?|jour\s+travaille|work)(?:$|[\s:\-–/|]+(.*)$)/
+    /^(ouverture(?:\s+exceptionnelle)?|ouvert|open|travail(?:\s+exceptionnel)?|jour\s+travaill[eé]|work)(?:$|[\s:\-–—/|]+(.*)$)/i
   );
   if (openingMatch) {
-    const keyword = openingMatch[1];
-    const rest = (openingMatch[2] || '').trim();
-    const label =
-      keyword === 'ouverture' ||
-      keyword === 'ouverture exceptionnelle' ||
-      keyword === 'ouvert' ||
-      keyword === 'open'
-        ? 'Ouverture exceptionnelle'
-        : 'Travail exceptionnel';
-    const inlineRange = rest ? parseTimeRangeEnv(rest) : null;
+    const { start, end, label } = extractLeadingTimeRangeAndLabel(openingMatch[2] || '');
     return {
       kind: 'opening',
-      label,
-      ...(inlineRange ? { start: inlineRange.start, end: inlineRange.end } : {}),
+      ...(start && end ? { start, end } : {}),
+      ...(label ? { label } : {}),
     };
   }
 
-  const holidayMatch = clean.match(/^(jour\s+ferie|ferie|holiday)(?:$|[\s:\-–/|]+.*$)/);
+  const holidayMatch = clean.match(/^(jour\s+f[eé]ri[eé]|f[eé]ri[eé]|holiday)(?:$|[\s:\-–—/|]+(.*)$)/i);
   if (holidayMatch) {
-    return { kind: 'closure', type: 'holiday', label: 'Jour férié' };
+    const label = cleanDirectiveLabelText(holidayMatch[2] || '');
+    return {
+      kind: 'closure',
+      type: 'holiday',
+      ...(label ? { label } : {}),
+    };
   }
 
   const vacationMatch = clean.match(
-    /^(conges?|off|repos|fermeture|ferme|vacances|vacation|closed)(?:$|[\s:\-–/|]+.*$)/
+    /^(cong[eé]s?|off|repos|fermeture|ferm[eé]|vacances?|vacation|closed)(?:$|[\s:\-–—/|]+(.*)$)/i
   );
   if (vacationMatch) {
-    return { kind: 'closure', type: 'vacation', label: 'En congés' };
+    const label = cleanDirectiveLabelText(vacationMatch[2] || '');
+    return {
+      kind: 'closure',
+      type: 'vacation',
+      ...(label ? { label } : {}),
+    };
   }
 
   return null;
+}
+
+function mergeDirectiveWithOutsideText(
+  matched: CalendarDirectiveMatch,
+  outsideRaw: string
+): CalendarDirectiveMatch {
+  const outsideClean = cleanDirectiveLabelText(outsideRaw);
+  if (!outsideClean) return matched;
+
+  if (matched.kind === 'opening') {
+    let start = matched.start;
+    let end = matched.end;
+    let outsideLabel = outsideClean;
+    if (!start || !end) {
+      const extracted = extractLeadingTimeRangeAndLabel(outsideClean);
+      if (extracted.start && extracted.end) {
+        start = extracted.start;
+        end = extracted.end;
+        outsideLabel = extracted.label || '';
+      }
+    }
+    const combinedLabel = [matched.label, outsideLabel].filter(Boolean).join(' — ');
+    return {
+      kind: 'opening',
+      ...(start && end ? { start, end } : {}),
+      ...(combinedLabel ? { label: combinedLabel } : {}),
+    };
+  }
+
+  const combinedLabel = [matched.label, outsideClean].filter(Boolean).join(' — ');
+  return {
+    kind: 'closure',
+    type: matched.type,
+    ...(combinedLabel ? { label: combinedLabel } : {}),
+  };
 }
 
 /**
@@ -1363,32 +1428,47 @@ function matchDirectiveKeyword(token: string): CalendarDirectiveMatch | null {
  * Only explicit bracketed tags (e.g. `[Travail]`, `[Congés]`, `[DispoLive: Off]`, `[Travail 08:30-17:30]`)
  * or explicit `DispoLive:` / `#DispoLive-` prefixes match, preventing false positives
  * on normal meetings such as "Point travail" or "Congés Jean".
- * Returns strictly sanitized fixed public labels (never exposing private event text).
+ * Preserves optional descriptive text written after the tag (`[Travail] Permanence` -> `label: "Permanence"`),
+ * and omits `label` when only the bare tag is present.
  */
 export function parseCalendarScheduleDirective(title: string): CalendarDirectiveMatch | null {
   if (typeof title !== 'string' || !title.trim()) return null;
+  const nfcTitle = title.normalize('NFC').trim();
 
   // 1. Bracketed markers anywhere in title: [Travail], [DispoLive: Off], [Travail 08:30-17:30], etc.
-  const bracketMatches = title.matchAll(/\[([^\]]+)\]/g);
+  const bracketMatches = nfcTitle.matchAll(/\[([^\]]+)\]/g);
   for (const m of bracketMatches) {
     const matched = matchDirectiveKeyword(m[1]);
-    if (matched) return matched;
+    if (matched) {
+      const idx = m.index ?? 0;
+      const outside = `${nfcTitle.slice(0, idx)} ${nfcTitle.slice(idx + m[0].length)}`;
+      return mergeDirectiveWithOutsideText(matched, outside);
+    }
   }
 
   // 2. Hashtag or DispoLive: prefix forms without brackets
-  const normalized = normalizeDirectiveToken(title);
-  const hashtagMatch = normalized.match(/(?:^|\s)#dispolive[-_:]([a-z]+)/);
+  const hashtagMatch = nfcTitle.match(
+    /(?:^|\s)(#dispolive[-_:](?:ouverture(?:\s+exceptionnelle)?|ouvert|open|travail(?:\s+exceptionnel)?|jour\s+travaill[eé]|work|jour\s+f[eé]ri[eé]|f[eé]ri[eé]|holiday|cong[eé]s?|off|repos|fermeture|ferm[eé]|vacances?|vacation|closed))(?=$|[\s:\-–—/|;,.!?])/i
+  );
   if (hashtagMatch) {
     const matched = matchDirectiveKeyword(hashtagMatch[1]);
-    if (matched) return matched;
+    if (matched) {
+      const tokenStart = (hashtagMatch.index ?? 0) + (hashtagMatch[0].length - hashtagMatch[1].length);
+      const outside = `${nfcTitle.slice(0, tokenStart)} ${nfcTitle.slice(tokenStart + hashtagMatch[1].length)}`;
+      return mergeDirectiveWithOutsideText(matched, outside);
+    }
   }
 
-  const prefixMatch = normalized.match(
-    /(?:^|\s)dispolive\s*[:\-]\s*(travail(?:\s+exceptionnel)?|ouvert(?:ure\s+exceptionnelle)?|jour\s+travaille|open|work|conges?|off|repos|ferme(?:ture)?|vacances?|jour\s+ferie|ferie|closed|holiday|vacation)(?=$|[\s,;.:!?])/
+  const prefixMatch = nfcTitle.match(
+    /(?:^|\s)(dispolive\s*[:\-]\s*(?:ouverture(?:\s+exceptionnelle)?|ouvert|open|travail(?:\s+exceptionnel)?|jour\s+travaill[eé]|work|jour\s+f[eé]ri[eé]|f[eé]ri[eé]|holiday|cong[eé]s?|off|repos|fermeture|ferm[eé]|vacances?|vacation|closed))(?=$|[\s:\-–—/|;,.!?])/i
   );
   if (prefixMatch) {
     const matched = matchDirectiveKeyword(prefixMatch[1]);
-    if (matched) return matched;
+    if (matched) {
+      const tokenStart = (prefixMatch.index ?? 0) + (prefixMatch[0].length - prefixMatch[1].length);
+      const outside = `${nfcTitle.slice(0, tokenStart)} ${nfcTitle.slice(tokenStart + prefixMatch[1].length)}`;
+      return mergeDirectiveWithOutsideText(matched, outside);
+    }
   }
 
   return null;
@@ -1455,9 +1535,9 @@ export function applyCalendarScheduleDirectives(
 
     if (!directive) {
       if (msStatus === 'OOF') {
-        directive = { kind: 'closure', type: 'vacation', label: 'En congés' };
+        directive = { kind: 'closure', type: 'vacation' };
       } else if (msStatus === 'WORKINGELSEWHERE') {
-        directive = { kind: 'opening', label: 'Travail exceptionnel' };
+        directive = { kind: 'opening' };
         isWorkingElsewhereFallback = true;
       }
     }
@@ -1489,12 +1569,12 @@ export function applyCalendarScheduleDirectives(
           while (cur <= endDateIncl && guard < 60) {
             const dow = new Date(`${cur}T12:00:00Z`).getUTCDay() as DayOfWeek;
             if (!schedule.days?.[dow]?.enabled) {
-              const key = `${cur}|${cur}|||${directive.label}`;
+              const key = `${cur}|${cur}|||${directive.label || ''}`;
               if (!existingOpeningKeys.has(key)) {
                 existingOpeningKeys.add(key);
                 derivedOpenings.push({
                   startDate: cur,
-                  label: directive.label,
+                  ...(directive.label ? { label: directive.label } : {}),
                   fromCalendar: true,
                 });
               }
@@ -1506,26 +1586,26 @@ export function applyCalendarScheduleDirectives(
         }
         const inlineStart = directive.start || '';
         const inlineEnd = directive.end || '';
-        const key = `${startDateRaw}|${endDateIncl}|${inlineStart}|${inlineEnd}|${directive.label}`;
+        const key = `${startDateRaw}|${endDateIncl}|${inlineStart}|${inlineEnd}|${directive.label || ''}`;
         if (!existingOpeningKeys.has(key)) {
           existingOpeningKeys.add(key);
           derivedOpenings.push({
             startDate: startDateRaw,
             ...(endDateIncl > startDateRaw ? { endDate: endDateIncl } : {}),
             ...(directive.start && directive.end ? { start: directive.start, end: directive.end } : {}),
-            label: directive.label,
+            ...(directive.label ? { label: directive.label } : {}),
             fromCalendar: true,
           });
         }
       } else {
-        const key = `${startDateRaw}|${endDateIncl}|${directive.type}|${directive.label}`;
+        const key = `${startDateRaw}|${endDateIncl}|${directive.type}|${directive.label || ''}`;
         if (!existingClosureKeys.has(key)) {
           existingClosureKeys.add(key);
           derivedClosures.push({
             startDate: startDateRaw,
             ...(endDateIncl > startDateRaw ? { endDate: endDateIncl } : {}),
             type: directive.type,
-            label: directive.label,
+            ...(directive.label ? { label: directive.label } : {}),
             fromCalendar: true,
           });
         }
@@ -1560,14 +1640,14 @@ export function applyCalendarScheduleDirectives(
       }
 
       if (endDateRaw === startDateRaw && endClock > startClock) {
-        const key = `${startDateRaw}|${startDateRaw}|${startClock}|${endClock}|${directive.label}`;
+        const key = `${startDateRaw}|${startDateRaw}|${startClock}|${endClock}|${directive.label || ''}`;
         if (!existingOpeningKeys.has(key)) {
           existingOpeningKeys.add(key);
           derivedOpenings.push({
             startDate: startDateRaw,
             start: startClock,
             end: endClock,
-            label: directive.label,
+            ...(directive.label ? { label: directive.label } : {}),
             fromCalendar: true,
           });
         }
@@ -1577,13 +1657,13 @@ export function applyCalendarScheduleDirectives(
             ? addDaysToDateStr(endDateRaw, -1)
             : endDateRaw;
         const safeEnd = endDateIncl >= startDateRaw ? endDateIncl : startDateRaw;
-        const key = `${startDateRaw}|${safeEnd}|||${directive.label}`;
+        const key = `${startDateRaw}|${safeEnd}|||${directive.label || ''}`;
         if (!existingOpeningKeys.has(key)) {
           existingOpeningKeys.add(key);
           derivedOpenings.push({
             startDate: startDateRaw,
             ...(safeEnd > startDateRaw ? { endDate: safeEnd } : {}),
-            label: directive.label,
+            ...(directive.label ? { label: directive.label } : {}),
             fromCalendar: true,
           });
         }
@@ -1606,14 +1686,14 @@ export function applyCalendarScheduleDirectives(
         ? addDaysToDateStr(endDateRaw, -1)
         : endDateRaw;
     const safeEnd = endDateIncl >= startDateRaw ? endDateIncl : startDateRaw;
-    const key = `${startDateRaw}|${safeEnd}|${directive.type}|${directive.label}`;
+    const key = `${startDateRaw}|${safeEnd}|${directive.type}|${directive.label || ''}`;
     if (!existingClosureKeys.has(key)) {
       existingClosureKeys.add(key);
       derivedClosures.push({
         startDate: startDateRaw,
         ...(safeEnd > startDateRaw ? { endDate: safeEnd } : {}),
         type: directive.type,
-        label: directive.label,
+        ...(directive.label ? { label: directive.label } : {}),
         fromCalendar: true,
       });
     }
@@ -1647,27 +1727,6 @@ export function applyCalendarScheduleDirectives(
     derivedOpeningsCount: derivedOpenings.length,
     derivedClosuresCount: derivedClosures.length,
   };
-}
-
-function getLocalizedCalendarDirectiveLabel(
-  label: string | undefined,
-  fromCalendar: boolean | undefined,
-  lang: AppLang
-): string | undefined {
-  if (!label) return label;
-  if (!fromCalendar || lang !== 'en') return label;
-  switch (label) {
-    case 'Travail exceptionnel':
-      return 'Exceptional working day';
-    case 'Ouverture exceptionnelle':
-      return 'Exceptional opening';
-    case 'En congés':
-      return 'On leave';
-    case 'Jour férié':
-      return 'Public holiday';
-    default:
-      return label;
-  }
 }
 
 /**
@@ -2150,14 +2209,14 @@ export function calculateAvailability(
         ? isEn
           ? 'Public holiday'
           : 'Jour férié'
+        : resolvedMode === 'shop'
+        ? isEn
+          ? 'Exceptional closure'
+          : 'Fermeture exceptionnelle'
         : isEn
         ? 'On leave'
         : 'En congés';
-    const resolvedClosureLabel = getLocalizedCalendarDirectiveLabel(
-      activeClosure.label?.trim(),
-      activeClosure.fromCalendar,
-      resolvedLang
-    );
+    const resolvedClosureLabel = activeClosure.label?.trim();
     return {
       status: 'HOLIDAY',
       state: 'off',
@@ -2659,7 +2718,7 @@ export function getUpcomingClosures(
   schedule: ScheduleConfig = DEFAULT_SCHEDULE,
   timeZone: string = schedule.timezone || 'Europe/Paris',
   withinDays: number = 30,
-  lang: AppLang = 'fr'
+  _lang: AppLang = 'fr'
 ): UpcomingClosureItem[] {
   if (!Array.isArray(schedule.closures) || schedule.closures.length === 0) {
     return [];
@@ -2673,17 +2732,7 @@ export function getUpcomingClosures(
     const dayStr = addDaysToDateStr(todayStr, offset);
     const match = getClosureForDate(dayStr, schedule);
     if (match) {
-      const defaultLabel =
-        match.type === 'vacation'
-          ? lang === 'en'
-            ? 'On leave'
-            : 'Congés'
-          : lang === 'en'
-          ? 'Public holiday'
-          : 'Jour férié';
-      const label =
-        getLocalizedCalendarDirectiveLabel(match.label?.trim(), match.fromCalendar, lang) ||
-        defaultLabel;
+      const label = match.label?.trim() || '';
       const type: 'holiday' | 'vacation' = match.type === 'vacation' ? 'vacation' : 'holiday';
       if (
         activeRun &&
@@ -2715,6 +2764,7 @@ export interface UpcomingOpeningItem {
   endDate: string;   // "YYYY-MM-DD" (inclusive)
   start: string;     // "HH:mm"
   end: string;       // "HH:mm"
+  isAllDay?: boolean;
   label: string;
   isCurrent: boolean;
 }
@@ -2728,13 +2778,14 @@ export function getUpcomingOpenings(
   schedule: ScheduleConfig = DEFAULT_SCHEDULE,
   timeZone: string = schedule.timezone || 'Europe/Paris',
   withinDays: number = 30,
-  lang: AppLang = 'fr'
+  _lang: AppLang = 'fr'
 ): UpcomingOpeningItem[] {
   if (!Array.isArray(schedule.openings) || schedule.openings.length === 0) {
     return [];
   }
 
   const todayStr = formatZonedDateStr(now, timeZone);
+  const typicalHours = inferTypicalWorkHours(schedule);
   const results: UpcomingOpeningItem[] = [];
   let activeRun: UpcomingOpeningItem | null = null;
 
@@ -2747,14 +2798,22 @@ export function getUpcomingOpenings(
     const match = getOpeningForDate(dayStr, schedule);
     if (match) {
       const effective = getEffectiveDaySchedule(dayStr, schedule);
-      const label =
-        getLocalizedCalendarDirectiveLabel(match.label?.trim(), match.fromCalendar, lang) ||
-        (lang === 'en' ? 'Exceptional working day' : 'Ouverture exceptionnelle');
+      const label = match.label?.trim() || '';
+      const isAllDay =
+        !(match.start && match.end) ||
+        (match.start === '00:00' && (match.end === '23:59' || match.end === '24:00')) ||
+        Boolean(
+          match.fromCalendar &&
+            typicalHours &&
+            match.start === typicalHours.start &&
+            match.end === typicalHours.end
+        );
       if (
         activeRun &&
         activeRun.label === label &&
         activeRun.start === effective.start &&
         activeRun.end === effective.end &&
+        Boolean(activeRun.isAllDay) === isAllDay &&
         addDaysToDateStr(activeRun.endDate, 1) === dayStr
       ) {
         activeRun.endDate = dayStr;
@@ -2764,6 +2823,7 @@ export function getUpcomingOpenings(
           endDate: dayStr,
           start: effective.start,
           end: effective.end,
+          ...(isAllDay ? { isAllDay: true } : {}),
           label,
           isCurrent: offset === 0,
         };

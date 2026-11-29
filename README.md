@@ -120,9 +120,10 @@ Vous pouvez déclarer des journées travaillées exceptionnelles ou des congés 
   - Titres reconnus en **journée entière** *(ou événement ≥ 6 h)* : `[Congés]`, `[Congé]`, `[Off]`, `[Repos]`, `[Fermé]`, `[Fermeture]`, `[Vacances]`, `[Férié]`, `[Jour férié]`, `[Closed]`, `[Holiday]`, `[Vacation]`, `[DispoLive: Congés]`, `[DispoLive: Off]`, `[DispoLive: Fermé]`, `[DispoLive: Repos]`, `[DispoLive: Férié]`, `DispoLive: Off`, `#DispoLive-Off`, `#DispoLive-Conges`.
   - Passe la journée en statut **`HOLIDAY`** (*En congés* ou *Jour férié*) sans compter comme un RDV. *(Un simple événement journée entière « Occupé » sans balise fonctionne aussi en affichant « En réunion / Occupé » jusqu'à la reprise.)*
   - Si un événement `[Off]` / `[Congés]` dure **moins de 6 h** (ex. `14:00 → 16:00`), seule cette plage est bloquée en mode **Occupé** sans fermer le reste de la journée.
-- **Confidentialité & anti-faux-positifs** :
-  - Seules ces balises explicites (`[...]`, `DispoLive: ...`, `#DispoLive-...`) sont interprétées : des titres ordinaires comme *« Réunion de travail »* ou *« Congés Jean »* ne déclenchent rien.
-  - **Aucune note ou texte supplémentaire du titre n'est jamais exposé publiquement** : seul un libellé générique anonymisé (*Travail exceptionnel*, *Ouverture exceptionnelle*, *En congés*, *Jour férié*) est utilisé.
+- **Libellés optionnels, journée entière & confidentialité** :
+  - Seules ces balises explicites (`[...]`, `DispoLive: ...`, `#DispoLive-...`) sont interprétées : des titres ordinaires comme *« Réunion de travail »* ou *« Congés Jean »* ne déclenchent rien et leurs titres ne sont jamais exposés.
+  - **Balise seule** (ex. `[Travail]`, `[Off]`) : seule la date est affichée sur la page publique (sans libellé par défaut, et sans plage horaire lorsqu'il s'agit d'une journée entière).
+  - **Balise accompagnée d'un texte** (ex. `[Travail] Permanence`, `[Off] Pont de mai`, `[Férié] Saint-Éloi`) : le texte ajouté après la balise est affiché comme libellé public.
 
 ---
 

@@ -281,7 +281,9 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CalendarOff className="w-5 h-5 text-violet-500 dark:text-violet-400" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Jours fériés & Congés</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {profileMode === 'shop' ? 'Fermetures & Jours fériés' : 'Jours fériés & Congés'}
+                </h3>
               </div>
               <span
                 className="text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700"
@@ -298,15 +300,25 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                     closure.endDate && closure.endDate !== closure.startDate
                       ? `${closure.startDate} → ${closure.endDate}`
                       : closure.startDate;
+                  const fallbackLabel = closure.fromCalendar
+                    ? ''
+                    : closure.type === 'holiday'
+                    ? 'Jour férié'
+                    : profileMode === 'shop'
+                    ? 'Fermeture'
+                    : 'Congés';
+                  const displayLabel = closure.label?.trim() || fallbackLabel;
                   return (
                     <div
                       key={`${closure.startDate}-${idx}`}
                       className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200/80 dark:border-violet-800/60 text-xs"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-violet-950 dark:text-violet-100 truncate">
-                          {closure.label || (closure.type === 'vacation' ? 'Congés' : 'Jour férié')}
-                        </span>
+                        {displayLabel && (
+                          <span className="font-semibold text-violet-950 dark:text-violet-100 truncate">
+                            {displayLabel}
+                          </span>
+                        )}
                         {closure.fromCalendar && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 dark:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 shrink-0">
                             Via agenda
@@ -349,7 +361,9 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CalendarCheck2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Ouvertures exceptionnelles</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {profileMode === 'shop' ? 'Ouvertures exceptionnelles' : 'Jours travaillés exceptionnels'}
+                </h3>
               </div>
               <span
                 className="text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700"
@@ -367,18 +381,26 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                       ? `${opening.startDate} → ${opening.endDate}`
                       : opening.startDate;
                   const hoursLabel =
-                    opening.start && opening.end
+                    opening.start && opening.end && !(opening.start === '00:00' && (opening.end === '23:59' || opening.end === '24:00'))
                       ? `${opening.start.replace(':', 'h')} - ${opening.end.replace(':', 'h')}`
                       : null;
+                  const fallbackLabel = opening.fromCalendar
+                    ? ''
+                    : profileMode === 'shop'
+                    ? 'Ouverture exceptionnelle'
+                    : 'Jour travaillé exceptionnel';
+                  const displayLabel = opening.label?.trim() || fallbackLabel;
                   return (
                     <div
                       key={`${opening.startDate}-${idx}`}
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 text-xs"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-emerald-950 dark:text-emerald-100 truncate">
-                          {opening.label || 'Ouverture exceptionnelle'}
-                        </span>
+                        {displayLabel && (
+                          <span className="font-semibold text-emerald-950 dark:text-emerald-100 truncate">
+                            {displayLabel}
+                          </span>
+                        )}
                         {opening.fromCalendar && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 dark:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 shrink-0">
                             Via agenda

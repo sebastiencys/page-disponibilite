@@ -1278,9 +1278,9 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
             <span className="text-slate-400 dark:text-slate-400 block font-medium">1. Horaires du jour ({currentDayName})</span>
             <span className="font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
               {activeClosure
-                ? `${getOffDayLabel(simMode, 'fr')} — ${activeClosure.label || (activeClosure.type === 'vacation' ? 'Congés' : 'Jour férié')}${activeClosure.fromCalendar ? ' (via agenda)' : ''}`
+                ? `${getOffDayLabel(simMode, 'fr')}${activeClosure.label ? ` — ${activeClosure.label}` : activeClosure.fromCalendar ? '' : ` — ${activeClosure.type === 'holiday' ? 'Jour férié' : simMode === 'shop' ? 'Fermeture' : 'Congés'}`}${activeClosure.fromCalendar ? ' (via agenda)' : ''}`
                 : daySchedule.opening
-                ? `${daySchedule.start} - ${daySchedule.end} (${daySchedule.opening.label || 'Ouverture excep.'}${daySchedule.opening.fromCalendar ? ' • via agenda' : ''})`
+                ? `${daySchedule.start} - ${daySchedule.end}${daySchedule.opening.label || daySchedule.opening.fromCalendar ? ` (${[daySchedule.opening.label, daySchedule.opening.fromCalendar ? 'via agenda' : ''].filter(Boolean).join(' • ')})` : ''}`
                 : daySchedule.enabled
                 ? `${daySchedule.start} - ${daySchedule.end}`
                 : simMode === 'shop'

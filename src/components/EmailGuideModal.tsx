@@ -138,11 +138,11 @@ export const EmailGuideModal: React.FC = () => {
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
           <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
             <FlaskConical className="w-4 h-4 text-amber-500 shrink-0" />
-            <span>Confidentialité, .env &amp; Simulateur</span>
+            <span>Libellé optionnel, confidentialité &amp; Simulateur</span>
           </div>
           <p className="leading-relaxed">
-            Seules les balises explicites (<code className="font-mono">[Travail]</code>, <code className="font-mono">[DispoLive: Off]</code>, <code className="font-mono">#DispoLive-Travail</code>…) sont détectées, et aucun texte personnel du titre n&apos;est jamais exposé. Pour des règles permanentes côté serveur, utilisez{' '}
-            <code className="font-mono font-semibold">SCHEDULE_OPENINGS</code> / <code className="font-mono font-semibold">SCHEDULE_CLOSURES</code> dans <code className="font-mono">.env</code>. Vous pouvez tout tester sans risque dans le <strong>Bac à sable du Simulateur</strong>.
+            Seules les balises explicites (<code className="font-mono">[Travail]</code>, <code className="font-mono">[DispoLive: Off]</code>, <code className="font-mono">#DispoLive-Travail</code>…) sont reconnues : la balise seule n&apos;affiche que la date (sans libellé par défaut, ni heure si journée entière), et tout texte ajouté après la balise (ex. <code className="font-mono">[Travail] Permanence</code> ou <code className="font-mono">[Off] Pont</code>) devient le libellé affiché. Les rendez-vous ordinaires restent strictement anonymes. Pour des règles permanentes côté serveur, utilisez{' '}
+            <code className="font-mono font-semibold">SCHEDULE_OPENINGS</code> / <code className="font-mono font-semibold">SCHEDULE_CLOSURES</code> dans <code className="font-mono">.env</code>, ou testez dans le <strong>Bac à sable du Simulateur</strong>.
           </p>
         </div>
       </div>

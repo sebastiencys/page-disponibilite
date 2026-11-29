@@ -1395,51 +1395,45 @@ test('resolveScheduleFromEnv parses SCHEDULE_OPENINGS in compact and JSON format
   assert.deepEqual(cleared.openings, []);
 });
 
-test('parseCalendarScheduleDirective matches explicit tags cleanly without false positives or title leaks', () => {
+test('parseCalendarScheduleDirective matches explicit tags cleanly, preserves optional suffix labels, and avoids false positives', () => {
   assert.deepEqual(parseCalendarScheduleDirective('[Travail]'), {
     kind: 'opening',
-    label: 'Travail exceptionnel',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[Travail] Permanence secrétariat'), {
     kind: 'opening',
-    label: 'Travail exceptionnel',
+    label: 'Permanence secrétariat',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[Ouvert] Spécial décembre'), {
     kind: 'opening',
-    label: 'Ouverture exceptionnelle',
+    label: 'Spécial décembre',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[DispoLive: Travail]'), {
     kind: 'opening',
-    label: 'Travail exceptionnel',
   });
   assert.deepEqual(parseCalendarScheduleDirective('#DispoLive-Ouvert'), {
     kind: 'opening',
-    label: 'Ouverture exceptionnelle',
   });
   assert.deepEqual(parseCalendarScheduleDirective('DispoLive: Travail'), {
     kind: 'opening',
-    label: 'Travail exceptionnel',
   });
 
-  assert.deepEqual(parseCalendarScheduleDirective('[Congés] Vacances famille secret'), {
+  assert.deepEqual(parseCalendarScheduleDirective('[Congés] Vacances famille'), {
     kind: 'closure',
     type: 'vacation',
-    label: 'En congés',
+    label: 'Vacances famille',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[Off]'), {
     kind: 'closure',
     type: 'vacation',
-    label: 'En congés',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[DispoLive: Fermé]'), {
     kind: 'closure',
     type: 'vacation',
-    label: 'En congés',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[Férié] Saint-Éloi'), {
     kind: 'closure',
     type: 'holiday',
-    label: 'Jour férié',
+    label: 'Saint-Éloi',
   });
 
   // Ordinary event titles must never false-positive
@@ -1473,10 +1467,10 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
   };
 
   const agendaEvents: CalendarEvent[] = [
-    // Monday 2026-12-14 timed [Travail] marked Free (isBusy: false)
+    // Monday 2026-12-14 timed [Travail] marked Free (isBusy: false) without extra label
     {
       id: 'cal-open-dec14',
-      title: '[Travail] Permanence privée',
+      title: '[Travail]',
       start: createDateInTimezone('2026-12-14', '08:30', tz).toISOString(),
       end: createDateInTimezone('2026-12-14', '17:30', tz).toISOString(),
       isBusy: false,
@@ -1493,10 +1487,10 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
       calendarId: 'pro',
       calendarLabel: 'Pro',
     },
-    // Thursday 2026-12-17 all-day [Congés]
+    // Thursday 2026-12-17 all-day [Congés] without extra label
     {
       id: 'cal-close-dec17',
-      title: '[Congés] Séjour privé',
+      title: '[Congés]',
       start: createDateInTimezone('2026-12-17', '00:00', tz).toISOString(),
       end: createDateInTimezone('2026-12-18', '00:00', tz).toISOString(),
       isAllDay: true,
@@ -1526,7 +1520,6 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
       startDate: '2026-12-14',
       start: '08:30',
       end: '17:30',
-      label: 'Travail exceptionnel',
       fromCalendar: true,
     },
   ]);
@@ -1534,7 +1527,6 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
     {
       startDate: '2026-12-17',
       type: 'vacation',
-      label: 'En congés',
       fromCalendar: true,
     },
   ]);
@@ -1590,7 +1582,7 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
   assert.equal(tueAfternoonOff.status, 'BUSY');
   assert.equal(tueAfternoonOff.subtitle, 'Libre à 16h00');
 
-  // Thursday 17/12 at 10:00 -> HOLIDAY ("En congés", back Friday 08h30), 0 RDV count
+  // Thursday 17/12 at 10:00 -> HOLIDAY ("En congés" for person, "Fermeture exceptionnelle" for shop), 0 RDV count
   const thuClosure = calculateAvailability(
     createDateInTimezone('2026-12-17', '10:00', tz),
     baseScheduleTueFri,
@@ -1603,7 +1595,18 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
   assert.equal(thuClosure.subtitle, 'Reprise vendredi à 08h30');
   assert.equal(thuClosure.todayAppointmentsCount, 0);
 
-  // English localization on calendar-derived closure & upcoming openings
+  const thuClosureShop = calculateAvailability(
+    createDateInTimezone('2026-12-17', '10:00', tz),
+    baseScheduleTueFri,
+    agendaEvents,
+    undefined,
+    tz,
+    'fr',
+    'shop'
+  );
+  assert.equal(thuClosureShop.title, 'Fermeture exceptionnelle');
+
+  // English localization on calendar-derived closure & upcoming openings/closures without redundant labels/hours
   const thuClosureEn = calculateAvailability(
     createDateInTimezone('2026-12-17', '10:00', tz),
     baseScheduleTueFri,
@@ -1614,16 +1617,26 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
   );
   assert.equal(thuClosureEn.title, 'On leave');
 
-  const openingsEn = getUpcomingOpenings(
+  const openingsUpcoming = getUpcomingOpenings(
     createDateInTimezone('2026-12-13', '16:00', tz),
     applied.schedule,
     tz,
     7,
     'en'
   );
-  assert.equal(openingsEn[0]?.label, 'Exceptional working day');
+  assert.equal(openingsUpcoming[0]?.label, '');
+  assert.equal(openingsUpcoming[0]?.isAllDay, true);
 
-  // All-day [Travail] on Monday with placeholder 09:00-18:00 infers modal Tue-Fri hours (08:30-17:30)
+  const closuresUpcoming = getUpcomingClosures(
+    createDateInTimezone('2026-12-13', '16:00', tz),
+    applied.schedule,
+    tz,
+    7,
+    'fr'
+  );
+  assert.equal(closuresUpcoming[0]?.label, '');
+
+  // All-day [Travail] on Monday with placeholder 09:00-18:00 infers modal Tue-Fri hours (08:30-17:30) and omits default label
   const allDayOpeningEvents: CalendarEvent[] = [
     {
       id: 'allday-work',
@@ -1643,10 +1656,18 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
     end: '17:30',
     opening: {
       startDate: '2026-12-14',
-      label: 'Travail exceptionnel',
       fromCalendar: true,
     },
   });
+  const allDayUpcoming = getUpcomingOpenings(
+    createDateInTimezone('2026-12-13', '16:00', tz),
+    allDayApplied.schedule,
+    tz,
+    7,
+    'fr'
+  );
+  assert.equal(allDayUpcoming[0]?.isAllDay, true);
+  assert.equal(allDayUpcoming[0]?.label, '');
 
   // Upcoming slots and calendar summaries never leak or count directive events
   const slots = getAnonymizedUpcomingSlots(agendaEvents, createDateInTimezone('2026-12-14', '08:00', tz), 8, baseScheduleTueFri, tz);
@@ -1664,22 +1685,31 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
 test('parseCalendarScheduleDirective supports inline hours and descriptive suffixes while ignoring cancelled directives', () => {
   assert.deepEqual(parseCalendarScheduleDirective('[Travail 09:00-13:00]'), {
     kind: 'opening',
-    label: 'Travail exceptionnel',
     start: '09:00',
     end: '13:00',
   });
+  assert.deepEqual(parseCalendarScheduleDirective('[Travail 09:00-13:00] Matinée'), {
+    kind: 'opening',
+    start: '09:00',
+    end: '13:00',
+    label: 'Matinée',
+  });
   assert.deepEqual(parseCalendarScheduleDirective('[Ouvert - Matin 8h30 à 12h30]'), {
     kind: 'opening',
-    label: 'Ouverture exceptionnelle',
+    label: 'Matin 8h30 à 12h30',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[Travail - Rattrapage]'), {
     kind: 'opening',
-    label: 'Travail exceptionnel',
+    label: 'Rattrapage',
   });
   assert.deepEqual(parseCalendarScheduleDirective('[Off - RTT]'), {
     kind: 'closure',
     type: 'vacation',
-    label: 'En congés',
+    label: 'RTT',
+  });
+  assert.deepEqual(parseCalendarScheduleDirective('#DispoLive-Travail Permanence'), {
+    kind: 'opening',
+    label: 'Permanence',
   });
 
   const tz = 'Indian/Reunion';
@@ -1702,7 +1732,7 @@ test('parseCalendarScheduleDirective supports inline hours and descriptive suffi
     [
       {
         id: 'mon-half',
-        title: '[Travail 09:00-13:00]',
+        title: '[Travail 09:00-13:00] Matinée',
         start: createDateInTimezone('2026-12-14', '00:00', tz).toISOString(),
         end: createDateInTimezone('2026-12-15', '00:00', tz).toISOString(),
         isAllDay: true,
@@ -1729,6 +1759,18 @@ test('parseCalendarScheduleDirective supports inline hours and descriptive suffi
   assert.equal(applied.derivedClosuresCount, 0);
   assert.equal(applied.schedule.openings?.[0].start, '09:00');
   assert.equal(applied.schedule.openings?.[0].end, '13:00');
+  assert.equal(applied.schedule.openings?.[0].label, 'Matinée');
+
+  const partialUpcoming = getUpcomingOpenings(
+    createDateInTimezone('2026-12-13', '16:00', tz),
+    applied.schedule,
+    tz,
+    7,
+    'fr'
+  );
+  assert.equal(partialUpcoming[0]?.isAllDay, undefined);
+  assert.equal(partialUpcoming[0]?.label, 'Matinée');
+
   assert.equal(
     calculateAvailability(createDateInTimezone('2026-12-14', '10:00', tz), applied.schedule, applied.events, undefined, tz).status,
     'AVAILABLE'
