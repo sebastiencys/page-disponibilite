@@ -411,7 +411,7 @@ test('/api/status and /api/badge.svg honor granular SCHEDULE_* env overrides (ho
     await handleApiRequest(friAfternoon.req, friAfternoon.res);
     const friAfterJson = JSON.parse((await friAfternoon.done).text);
     assert.equal(friAfterJson.availability.status, 'OFF_HOURS');
-    assert.match(friAfterJson.availability.subtitle, /mardi à 08h00/i);
+    assert.match(friAfterJson.availability.subtitle, /mardi 17\/11 à 08h00/i);
 
     // Christmas 2026-12-25 at 10:00 CET -> HOLIDAY badge rendered
     const xmasSvg = createMockReqRes('GET', '/api/badge.svg?time=2026-12-25T10:00:00%2B01:00');
@@ -529,7 +529,7 @@ test('/api/status and /api/badge.svg honor [Travail] and [Congés] calendar dire
   globalStore.events = [
     {
       id: 'agenda-open-mon',
-      title: '[DispoLive: Travail] Permanence secrète',
+      title: '[DispoLive: Travail]',
       start: '2026-12-14T08:30:00+01:00',
       end: '2026-12-14T17:30:00+01:00',
       isBusy: false,
@@ -543,7 +543,7 @@ test('/api/status and /api/badge.svg honor [Travail] and [Congés] calendar dire
     },
     {
       id: 'agenda-off-thu',
-      title: '[Congés] Voyage secret',
+      title: '[Congés]',
       start: '2026-12-17T00:00:00+01:00',
       end: '2026-12-18T00:00:00+01:00',
       isAllDay: true,
@@ -551,24 +551,33 @@ test('/api/status and /api/badge.svg honor [Travail] and [Congés] calendar dire
       allDayEndDate: '2026-12-18',
       isBusy: true,
     },
+    {
+      id: 'agenda-off-next-tue',
+      title: '[Off] Salon pro',
+      start: '2026-12-22T00:00:00+01:00',
+      end: '2026-12-23T00:00:00+01:00',
+      isAllDay: true,
+      allDayStartDate: '2026-12-22',
+      allDayEndDate: '2026-12-23',
+      isBusy: true,
+    },
   ];
 
   try {
-    // Monday 14/12 at 09:00 -> AVAILABLE (exceptional calendar opening), 1 meeting later today
+    // Monday 14/12 at 09:00 -> AVAILABLE (bare calendar opening omits default label, untagged RDV stays private)
     const monAvailReq = createMockReqRes('GET', '/api/status?time=2026-12-14T09:00:00%2B01:00&daySlots=1');
     await handleApiRequest(monAvailReq.req, monAvailReq.res);
     const monAvailJson = JSON.parse((await monAvailReq.done).text);
     assert.equal(monAvailJson.availability.status, 'AVAILABLE');
     assert.equal(monAvailJson.availability.todayAppointmentsCount, 1);
     assert.equal(monAvailJson.schedule.openings[0].fromCalendar, true);
-    assert.equal(monAvailJson.schedule.openings[0].label, 'Travail exceptionnel');
+    assert.equal(monAvailJson.schedule.openings[0].label, undefined);
     assert.ok(Array.isArray(monAvailJson.upcomingAvailableSlots));
     assert.ok(monAvailJson.upcomingAvailableSlots.length > 0);
     assert.equal(monAvailJson.upcomingAvailableSlots[0].isExceptional, true);
     assert.equal(monAvailJson.dayAvailableSlots.length, 3);
     assert.equal(monAvailJson.dayBusySlots.length, 1);
-    assert.ok(!JSON.stringify(monAvailJson).includes('Permanence secrète'));
-    assert.ok(!JSON.stringify(monAvailJson).includes('Voyage secret'));
+    assert.ok(!JSON.stringify(monAvailJson).includes('RDV Confidentiel'));
 
     // Monday 14/12 at 10:15 -> real meeting keeps 1st priority (BUSY)
     const monBusyReq = createMockReqRes('GET', '/api/badge.svg?time=2026-12-14T10:15:00%2B01:00');
@@ -577,7 +586,7 @@ test('/api/status and /api/badge.svg honor [Travail] and [Congés] calendar dire
     assert.ok(monBusySvg.includes('En réunion / Occupé'));
     assert.ok(monBusySvg.includes('Libre à 11h00'));
 
-    // Thursday 17/12 at 10:00 -> HOLIDAY ("En congés") without leaking "Voyage secret" & 0 dayAvailableSlots
+    // Thursday 17/12 at 10:00 -> HOLIDAY ("En congés" in person mode, "Fermeture exceptionnelle" in shop mode)
     const thuReq = createMockReqRes('GET', '/api/status?time=2026-12-17T10:00:00%2B01:00&daySlots=1');
     await handleApiRequest(thuReq.req, thuReq.res);
     const thuJson = JSON.parse((await thuReq.done).text);
@@ -585,6 +594,19 @@ test('/api/status and /api/badge.svg honor [Travail] and [Congés] calendar dire
     assert.equal(thuJson.availability.title, 'En congés');
     assert.equal(thuJson.availability.subtitle, 'Reprise vendredi à 08h30');
     assert.deepEqual(thuJson.dayAvailableSlots, []);
+
+    const thuShopReq = createMockReqRes('GET', '/api/status?mode=shop&time=2026-12-17T10:00:00%2B01:00');
+    await handleApiRequest(thuShopReq.req, thuShopReq.res);
+    const thuShopJson = JSON.parse((await thuShopReq.done).text);
+    assert.equal(thuShopJson.availability.status, 'HOLIDAY');
+    assert.equal(thuShopJson.availability.title, 'Fermeture exceptionnelle');
+
+    // Tuesday 22/12 at 10:00 -> optional suffix text after [Off] tag is preserved in parentheses
+    const tueReq = createMockReqRes('GET', '/api/status?time=2026-12-22T10:00:00%2B01:00');
+    await handleApiRequest(tueReq.req, tueReq.res);
+    const tueJson = JSON.parse((await tueReq.done).text);
+    assert.equal(tueJson.availability.status, 'HOLIDAY');
+    assert.equal(tueJson.availability.title, 'En congés (Salon pro)');
   } finally {
     globalStore.events = prevEvents;
     if (prevWorkDays === undefined) delete process.env.SCHEDULE_WORK_DAYS;

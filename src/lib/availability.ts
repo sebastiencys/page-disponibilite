@@ -1899,6 +1899,13 @@ export function getNextWorkStart(
   const zonedNow = getZonedDateParts(now, timeZone);
   const todayDateStr = `${zonedNow.year}-${String(zonedNow.month).padStart(2, '0')}-${String(zonedNow.day).padStart(2, '0')}`;
 
+  const getWeekMondayDateStr = (dStr: string): string => {
+    const dow = new Date(`${dStr}T12:00:00Z`).getUTCDay();
+    const daysSinceMonday = (dow + 6) % 7;
+    return addDaysToDateStr(dStr, -daysSinceMonday);
+  };
+  const todayWeekMonday = getWeekMondayDateStr(todayDateStr);
+
   for (let offset = 0; offset <= 60; offset++) {
     const dateStr = offset === 0 ? todayDateStr : addDaysToDateStr(todayDateStr, offset);
     if (getClosureForDate(dateStr, resolvedSchedule)) {
@@ -1949,12 +1956,13 @@ export function getNextWorkStart(
       const foundDate = new Date(cursor);
       const timeStr = formatTimeShort(foundDate, timeZone, lang);
       const dayLabel = (lang === 'en' ? DAY_NAMES_EN : DAY_NAMES_FR)[dayOfWeek];
+      const isSameWeek = getWeekMondayDateStr(dateStr) === todayWeekMonday;
 
       let text: string;
       if (lang === 'en') {
         if (offset === 0) {
           text = `Today at ${timeStr}`;
-        } else if (offset <= 6) {
+        } else if (isSameWeek) {
           text = `${dayLabel} at ${timeStr}`;
         } else {
           const fp = getZonedDateParts(foundDate, timeZone);
@@ -1963,7 +1971,7 @@ export function getNextWorkStart(
       } else {
         if (offset === 0) {
           text = `Aujourd'hui à ${timeStr}`;
-        } else if (offset <= 6) {
+        } else if (isSameWeek) {
           text = `${dayLabel} à ${timeStr}`;
         } else {
           const fp = getZonedDateParts(foundDate, timeZone);
@@ -1978,6 +1986,31 @@ export function getNextWorkStart(
   return { date: now, text: lang === 'en' ? 'Soon' : 'Bientôt' };
 }
 
+
+function normalizeStatusComparison(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function formatStatusWithReason(baseTitle: string, rawReason?: string): string {
+  const cleanReason = rawReason?.trim();
+  if (!cleanReason) return baseTitle;
+  const baseNorm = normalizeStatusComparison(baseTitle);
+  const reasonNorm = normalizeStatusComparison(cleanReason);
+  if (
+    !reasonNorm ||
+    reasonNorm === baseNorm ||
+    (baseNorm === 'en conges' && reasonNorm === 'conges') ||
+    (baseNorm === 'jour ferie' && reasonNorm === 'ferie')
+  ) {
+    return baseTitle;
+  }
+  return `${baseTitle} (${cleanReason})`;
+}
 
 /**
  * Calculates availability for a given timestamp based on schedule, events and overrides.
@@ -2222,7 +2255,7 @@ export function calculateAvailability(
       state: 'off',
       badgeColor: '#64748B',
       dotColor: '#475569',
-      title: resolvedClosureLabel || defaultClosureTitle,
+      title: formatStatusWithReason(defaultClosureTitle, resolvedClosureLabel),
       subtitle: `${isEn ? 'Back' : 'Reprise'} ${nextStart.text}`,
       isWorkTime: false,
       nextFreeTime: nextStart.text,
@@ -2341,7 +2374,7 @@ export function calculateAvailability(
     state: 'available',
     badgeColor: '#10B981',
     dotColor: '#059669',
-    title: availableTitle,
+    title: formatStatusWithReason(availableTitle, daySchedule.opening?.label),
     subtitle: availableUntilText,
     isWorkTime: true,
     nextFreeTime: isEn ? 'Now' : 'Maintenant',
@@ -2944,3 +2977,84 @@ export function computePresetDateTime(
     timeStr: timeByPreset[presetType],
   };
 }
+
+export interface CalendarDirectiveItem {
+  kind: 'opening' | 'closure';
+  startDate: string;
+  endDate?: string;
+  start?: string;
+  end?: string;
+  isAllDay: boolean;
+  label?: string;
+  closureType?: 'holiday' | 'vacation';
+  suggestedTestTime: string;
+}
+
+function pickSuggestedOpeningTestTime(start?: string, end?: string): string {
+  if (!start || !end) return '10:00';
+  const startMins = parseTimeToMinutes(start);
+  const endMins = parseTimeToMinutes(end);
+  if (isNaN(startMins) || isNaN(endMins) || endMins <= startMins) return '10:00';
+  const tenAm = 10 * 60;
+  if (tenAm >= startMins && tenAm < endMins) return '10:00';
+  const mid = Math.floor((startMins + endMins) / 2);
+  const h = Math.floor(mid / 60);
+  const m = mid % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Extracts calendar-derived schedule directives (`fromCalendar: true` openings & closures)
+ * sorted chronologically for Simulator Sandbox inspection and 1-click testing.
+ */
+export function getCalendarDirectiveItems(schedule: ScheduleConfig): CalendarDirectiveItem[] {
+  const items: CalendarDirectiveItem[] = [];
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+  for (const o of schedule.openings || []) {
+    if (!o.fromCalendar || !isoDateRe.test(o.startDate)) continue;
+    const isFullDayClock =
+      !(o.start && o.end) ||
+      (o.start === '00:00' && (o.end === '23:59' || o.end === '24:00'));
+    const label = o.label?.trim();
+    const hasEndDate = Boolean(o.endDate && isoDateRe.test(o.endDate) && o.endDate > o.startDate);
+
+    items.push({
+      kind: 'opening',
+      startDate: o.startDate,
+      ...(hasEndDate ? { endDate: o.endDate } : {}),
+      ...(!isFullDayClock && o.start && o.end ? { start: o.start, end: o.end } : {}),
+      isAllDay: isFullDayClock,
+      ...(label ? { label } : {}),
+      suggestedTestTime: isFullDayClock ? '10:00' : pickSuggestedOpeningTestTime(o.start, o.end),
+    });
+  }
+
+  for (const c of schedule.closures || []) {
+    if (!c.fromCalendar || !isoDateRe.test(c.startDate)) continue;
+    const label = c.label?.trim();
+    const hasEndDate = Boolean(c.endDate && isoDateRe.test(c.endDate) && c.endDate > c.startDate);
+
+    items.push({
+      kind: 'closure',
+      startDate: c.startDate,
+      ...(hasEndDate ? { endDate: c.endDate } : {}),
+      isAllDay: true,
+      closureType: c.type === 'holiday' ? 'holiday' : 'vacation',
+      ...(label ? { label } : {}),
+      suggestedTestTime: '10:00',
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.startDate !== b.startDate) return a.startDate.localeCompare(b.startDate);
+    const aEnd = a.endDate || a.startDate;
+    const bEnd = b.endDate || b.startDate;
+    if (aEnd !== bEnd) return aEnd.localeCompare(bEnd);
+    if (a.kind !== b.kind) return a.kind === 'opening' ? -1 : 1;
+    return (a.start || '').localeCompare(b.start || '');
+  });
+
+  return items;
+}
+

@@ -38,6 +38,7 @@ import {
   getClosureForDate,
   getUpcomingClosures,
   getUpcomingOpenings,
+  getCalendarDirectiveItems,
   getOffDayLabel,
   type AppLang,
   type ProfileMode,
@@ -371,6 +372,11 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
     }
     return null;
   }, [effectiveSchedule, timezone]);
+
+  const calendarDirectiveItems = useMemo(
+    () => getCalendarDirectiveItems(schedule),
+    [schedule]
+  );
 
   const daySchedule = useMemo(
     () => getEffectiveDaySchedule(simulatedDateStr, effectiveSchedule),
@@ -788,7 +794,11 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
                   type="button"
                   onClick={() => applyPreset('opening')}
                   className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 rounded-lg transition-colors cursor-pointer"
-                  title={`Tester l'ouverture exceptionnelle : ${firstUpcomingOpening.label} (${firstUpcomingOpening.startDate})`}
+                  title={
+                    firstUpcomingOpening.label
+                      ? `Tester l'ouverture exceptionnelle : ${firstUpcomingOpening.label} (${firstUpcomingOpening.startDate})`
+                      : `Tester l'ouverture exceptionnelle (${firstUpcomingOpening.startDate})`
+                  }
                 >
                   <CalendarCheck2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                   <span>Ouverture excep.</span>
@@ -799,7 +809,11 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
                   type="button"
                   onClick={() => applyPreset('closure')}
                   className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/70 text-violet-700 dark:text-violet-300 rounded-lg transition-colors cursor-pointer"
-                  title={`Tester la fermeture : ${firstUpcomingClosure.label} (${firstUpcomingClosure.startDate})`}
+                  title={
+                    firstUpcomingClosure.label
+                      ? `Tester la fermeture : ${firstUpcomingClosure.label} (${firstUpcomingClosure.startDate})`
+                      : `Tester la fermeture (${firstUpcomingClosure.startDate})`
+                  }
                 >
                   <CalendarOff className="w-3 h-3 text-violet-600 dark:text-violet-400" />
                   <span>Férié / Congés</span>
@@ -901,6 +915,84 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
                 <span>{isSyncing ? 'Synchro...' : 'Actualiser'}</span>
               </button>
             )}
+          </div>
+        )}
+
+        {calendarDirectiveItems.length > 0 && (
+          <div className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Balises détectées dans l’agenda (.ics)
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 tabular-nums">
+                  {calendarDirectiveItems.length}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Exemples actifs issus de votre calendrier — cliquez sur Tester pour prévisualiser
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {calendarDirectiveItems.map((item, idx) => {
+                const isOpening = item.kind === 'opening';
+                const tagBadge = isOpening
+                  ? '[Travail]'
+                  : item.closureType === 'holiday'
+                  ? '[Férié]'
+                  : '[Congés]';
+                const dateDisplay =
+                  item.endDate && item.endDate !== item.startDate
+                    ? `${item.startDate} → ${item.endDate}`
+                    : item.startDate;
+                const hoursDisplay =
+                  !item.isAllDay && item.start && item.end
+                    ? `${item.start.replace(':', 'h')}–${item.end.replace(':', 'h')}`
+                    : 'Journée entière';
+
+                return (
+                  <div
+                    key={`ics-dir-${item.kind}-${item.startDate}-${item.start || 'allday'}-${idx}`}
+                    className={`inline-flex flex-wrap items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-xl border text-xs ${
+                      isOpening
+                        ? 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-violet-50/80 dark:bg-violet-950/35 border-violet-200 dark:border-violet-800/70 text-violet-900 dark:text-violet-200'
+                    }`}
+                  >
+                    {isOpening ? (
+                      <CalendarCheck2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : (
+                      <CalendarOff className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                    )}
+                    <code
+                      className={`font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${
+                        isOpening
+                          ? 'bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-violet-100/90 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200'
+                      }`}
+                    >
+                      {tagBadge}
+                    </code>
+                    <span className="font-mono font-semibold tabular-nums">{dateDisplay}</span>
+                    <span className="font-mono text-[11px] opacity-80">({hoursDisplay})</span>
+                    {item.label && <span className="font-medium">{item.label}</span>}
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToSimulationDate(item.startDate, item.suggestedTestTime)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border text-[11px] font-semibold cursor-pointer ${
+                        isOpening
+                          ? 'text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                          : 'text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-700 hover:bg-violet-100 dark:hover:bg-violet-900/60'
+                      }`}
+                      title={`Positionner le simulateur sur le ${item.startDate} à ${item.suggestedTestTime.replace(':', 'h')}`}
+                    >
+                      <Play className="w-2.5 h-2.5" />
+                      <span>Tester</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

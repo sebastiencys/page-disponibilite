@@ -22,6 +22,7 @@ import {
   getUpcomingOpenings,
   parseCalendarScheduleDirective,
   applyCalendarScheduleDirectives,
+  getCalendarDirectiveItems,
   formatTimeShort,
   normalizeProfileMode,
   sanitizeOptionalContactField,
@@ -67,7 +68,7 @@ test('detects off-hours on weekend (Sunday)', () => {
   assert.equal(result.status, 'OFF_HOURS');
   assert.equal(result.state, 'off');
   assert.equal(result.isWorkTime, false);
-  assert.match(result.subtitle, /lundi à 09h00/i);
+  assert.match(result.subtitle, /lundi 09\/11 à 09h00/i);
 });
 
 test('displays explicit day name instead of "Demain" on weekday evenings (e.g. Monday evening -> mardi)', () => {
@@ -738,7 +739,7 @@ test('closures / holidays trigger HOLIDAY status, skip entire closure in getNext
   assert.equal(holidayResult.status, 'HOLIDAY');
   assert.equal(holidayResult.state, 'off');
   assert.equal(holidayResult.isWorkTime, false);
-  assert.equal(holidayResult.title, 'Armistice & Pont');
+  assert.equal(holidayResult.title, 'Jour férié (Armistice & Pont)');
   assert.equal(holidayResult.subtitle, 'Reprise vendredi à 09h00');
 
   // Tuesday evening Nov 10 -> next work start skips Nov 11 & 12 to Friday Nov 13 09h00
@@ -788,13 +789,22 @@ test('getAnonymizedUpcomingSlots and getUpcomingClosures respect lang="en" defau
     closures: [
       { startDate: '2026-11-11', type: 'holiday' },
       { startDate: '2026-11-12', type: 'vacation' },
+      { startDate: '2026-11-13', type: 'vacation', label: 'Team retreat' },
     ],
   };
   const closuresEn = getUpcomingClosures(monday, unlabeledClosures, tz, 10, 'en');
   assert.deepEqual(
     closuresEn.map(c => c.label),
-    ['Public holiday', 'On leave']
+    ['', '', 'Team retreat']
   );
+
+  // Status titles on the closure day still fall back to localized mode-aware status text
+  const holidayStatus = calculateAvailability(parisDate('2026-11-11T10:00:00'), unlabeledClosures, [], undefined, tz, 'en');
+  assert.equal(holidayStatus.title, 'Public holiday');
+  const vacationStatus = calculateAvailability(parisDate('2026-11-12T10:00:00'), unlabeledClosures, [], undefined, tz, 'en', 'person');
+  assert.equal(vacationStatus.title, 'On leave');
+  const shopClosureStatus = calculateAvailability(parisDate('2026-11-12T10:00:00'), unlabeledClosures, [], undefined, tz, 'en', 'shop');
+  assert.equal(shopClosureStatus.title, 'Exceptional closure');
 });
 
 test('getUpcomingClosures merges contiguous days, resolves annual closures across year boundary, and respects withinDays', () => {
@@ -879,7 +889,7 @@ test('supports lang="en" for all availability states and HH:MM time formatting',
   const holidayNow = parisDate('2026-11-11T10:00:00');
   const resHoliday = calculateAvailability(holidayNow, closureSchedule, [], undefined, tz, 'en');
   assert.equal(resHoliday.status, 'HOLIDAY');
-  assert.equal(resHoliday.title, 'Veterans Day');
+  assert.equal(resHoliday.title, 'Public holiday (Veterans Day)');
   assert.equal(resHoliday.subtitle, 'Back Thursday at 09:00');
 });
 
@@ -1255,9 +1265,9 @@ test('exceptional openings allow working on a disabled weekday (e.g. Monday 14/1
   assert.equal(getEffectiveDaySchedule('2026-12-07', scheduleExceptionWeek).enabled, false);
   assert.equal(getEffectiveDaySchedule('2026-12-14', scheduleExceptionWeek).enabled, true);
 
-  // Sunday 13/12 afternoon -> next work start lands on Monday 14/12 at 08:30!
+  // Sunday 13/12 afternoon -> next work start lands on Monday 14/12 (next calendar week -> includes date)
   const sunDec13 = createDateInTimezone('2026-12-13', '15:00', tz);
-  assert.equal(getNextWorkStart(sunDec13, scheduleExceptionWeek, tz, []).text, 'lundi à 08h30');
+  assert.equal(getNextWorkStart(sunDec13, scheduleExceptionWeek, tz, []).text, 'lundi 14/12 à 08h30');
 
   // Regular disabled Monday 07/12 at 10:00 -> OFF_HOURS
   const monDec07 = createDateInTimezone('2026-12-07', '10:00', tz);
@@ -1319,11 +1329,11 @@ test('exceptional openings allow working on a disabled weekday (e.g. Monday 14/1
   const wedDec16Evening = createDateInTimezone('2026-12-16', '19:00', tz);
   assert.equal(getNextWorkStart(wedDec16Evening, scheduleExceptionWeek, tz, []).text, 'vendredi à 08h30');
 
-  // Thursday 17/12 at 10:00 without meetings -> HOLIDAY ("Congé exceptionnel", Reprise vendredi à 08h30)
+  // Thursday 17/12 at 10:00 without meetings -> HOLIDAY ("En congés (Congé exceptionnel)", Reprise vendredi à 08h30)
   const thuDec17Morning = createDateInTimezone('2026-12-17', '10:00', tz);
   const thuClosureResult = calculateAvailability(thuDec17Morning, scheduleExceptionWeek, [], undefined, tz);
   assert.equal(thuClosureResult.status, 'HOLIDAY');
-  assert.equal(thuClosureResult.title, 'Congé exceptionnel');
+  assert.equal(thuClosureResult.title, 'En congés (Congé exceptionnel)');
   assert.equal(thuClosureResult.subtitle, 'Reprise vendredi à 08h30');
 
   // Timed meeting during Thursday 17/12 closure STILL takes 1st priority!
@@ -1393,6 +1403,42 @@ test('resolveScheduleFromEnv parses SCHEDULE_OPENINGS in compact and JSON format
 
   const cleared = resolveScheduleFromEnv({ SCHEDULE_OPENINGS: 'none' }, fromCompact);
   assert.deepEqual(cleared.openings, []);
+});
+
+test('getNextWorkStart includes date whenever resumption falls in a different calendar week (e.g. Wed 02/12 -> Tue 08/12)', () => {
+  const tz = 'Europe/Paris';
+  const tueWedSchedule: ScheduleConfig = {
+    timezone: tz,
+    days: {
+      1: { enabled: false, start: '08:30', end: '17:30' },
+      2: { enabled: true, start: '08:30', end: '17:30' },
+      3: { enabled: true, start: '08:30', end: '17:30' },
+      4: { enabled: false, start: '08:30', end: '17:30' },
+      5: { enabled: false, start: '08:30', end: '17:30' },
+      6: { enabled: false, start: '08:30', end: '17:30' },
+      0: { enabled: false, start: '08:30', end: '17:30' },
+    },
+    lunchBreak: { enabled: true, start: '12:30', end: '13:30', label: 'Pause déjeuner' },
+    bufferMinutes: 0,
+  };
+
+  // Wednesday 02/12 at 18:30 -> next Tuesday is 08/12 (next week, offset 6) -> includes date!
+  const wedDec02Evening = createDateInTimezone('2026-12-02', '18:30', tz);
+  assert.equal(
+    calculateAvailability(wedDec02Evening, tueWedSchedule, [], undefined, tz, 'fr').subtitle,
+    'Reprise mardi 08/12 à 08h30'
+  );
+  assert.equal(
+    calculateAvailability(wedDec02Evening, tueWedSchedule, [], undefined, tz, 'en').subtitle,
+    'Back Tuesday 12/08 at 08:30'
+  );
+
+  // Tuesday 01/12 at 18:30 -> Wednesday 02/12 (same week) -> no date needed!
+  const tueDec01Evening = createDateInTimezone('2026-12-01', '18:30', tz);
+  assert.equal(
+    calculateAvailability(tueDec01Evening, tueWedSchedule, [], undefined, tz, 'fr').subtitle,
+    'Reprise mercredi à 08h30'
+  );
 });
 
 test('parseCalendarScheduleDirective matches explicit tags cleanly, preserves optional suffix labels, and avoids false positives', () => {
@@ -1538,10 +1584,10 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
   assert.equal(appliedTwice.derivedOpeningsCount, 0);
   assert.equal(appliedTwice.derivedClosuresCount, 0);
 
-  // Sunday 13/12 evening -> next work start lands on Monday 14/12 at 08:30
+  // Sunday 13/12 evening -> next work start lands on Monday 14/12 (next week -> includes date)
   assert.equal(
     getNextWorkStart(createDateInTimezone('2026-12-13', '16:00', tz), baseScheduleTueFri, tz, agendaEvents).text,
-    'lundi à 08h30'
+    'lundi 14/12 à 08h30'
   );
 
   // Monday 14/12 at 09:15 (outside 10:00 meeting) -> AVAILABLE until 10h00, only 1 RDV today (NOT 2!)
@@ -1616,6 +1662,60 @@ test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours
     'en'
   );
   assert.equal(thuClosureEn.title, 'On leave');
+
+  // Optional reason on calendar opening/closure stays appended in parentheses after the base status
+  const labeledDirectivesEvents: CalendarEvent[] = [
+    {
+      id: 'open-labeled',
+      title: '[Travail] Changement jour off',
+      start: createDateInTimezone('2026-12-14', '00:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-15', '00:00', tz).toISOString(),
+      isAllDay: true,
+      allDayStartDate: '2026-12-14',
+      allDayEndDate: '2026-12-15',
+      isBusy: false,
+    },
+    {
+      id: 'close-labeled',
+      title: '[Congés] AM',
+      start: createDateInTimezone('2026-12-03', '00:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-05', '00:00', tz).toISOString(),
+      isAllDay: true,
+      allDayStartDate: '2026-12-03',
+      allDayEndDate: '2026-12-05',
+      isBusy: false,
+    },
+  ];
+  const openLabeledAvail = calculateAvailability(
+    createDateInTimezone('2026-12-14', '10:00', tz),
+    baseScheduleTueFri,
+    labeledDirectivesEvents,
+    undefined,
+    tz
+  );
+  assert.equal(openLabeledAvail.status, 'AVAILABLE');
+  assert.equal(openLabeledAvail.title, 'Disponible (Changement jour off)');
+
+  const openLabeledShop = calculateAvailability(
+    createDateInTimezone('2026-12-14', '10:00', tz),
+    baseScheduleTueFri,
+    labeledDirectivesEvents,
+    undefined,
+    tz,
+    'fr',
+    'shop'
+  );
+  assert.equal(openLabeledShop.title, 'Ouvert (Changement jour off)');
+
+  const closeLabeledAvail = calculateAvailability(
+    createDateInTimezone('2026-12-03', '10:00', tz),
+    baseScheduleTueFri,
+    labeledDirectivesEvents,
+    undefined,
+    tz
+  );
+  assert.equal(closeLabeledAvail.status, 'HOLIDAY');
+  assert.equal(closeLabeledAvail.title, 'En congés (AM)');
 
   const openingsUpcoming = getUpcomingOpenings(
     createDateInTimezone('2026-12-13', '16:00', tz),
@@ -1946,5 +2046,73 @@ test('getAvailableSlotsForDate, getUpcomingAvailableSlots, and getAnonymizedBusy
   assert.equal(upcoming[0].end, createDateInTimezone('2026-12-14', '10:00', tz).toISOString());
   assert.equal(upcoming[0].isExceptional, true);
 });
+
+test('getCalendarDirectiveItems extracts fromCalendar directives chronologically with hours, optional labels, and suggested test times', () => {
+  const scheduleWithMixedRules: ScheduleConfig = {
+    ...TEST_SCHEDULE,
+    openings: [
+      // Static .env opening must NOT appear
+      { startDate: '2026-12-01', start: '09:00', end: '12:00', label: 'Config statique' },
+      // Timed calendar opening with label (contains 10:00 -> suggestedTestTime 10:00)
+      { startDate: '2026-12-14', start: '08:30', end: '17:30', label: 'Changement jour off', fromCalendar: true },
+      // Evening timed calendar opening without label (midpoint 19:00)
+      { startDate: '2026-12-19', start: '18:00', end: '20:00', fromCalendar: true },
+      // Full-day 00:00-23:59 opening without label
+      { startDate: '2026-12-20', start: '00:00', end: '23:59', fromCalendar: true },
+    ],
+    closures: [
+      // Static closure must NOT appear
+      { startDate: '12-25', label: 'Noël', type: 'holiday', annual: true },
+      // Multi-day calendar closure with label
+      { startDate: '2026-12-03', endDate: '2026-12-04', label: 'AM', type: 'vacation', fromCalendar: true },
+      // Bare calendar holiday without label
+      { startDate: '2026-12-17', type: 'holiday', fromCalendar: true },
+    ],
+  };
+
+  const items = getCalendarDirectiveItems(scheduleWithMixedRules);
+  assert.deepEqual(items, [
+    {
+      kind: 'closure',
+      startDate: '2026-12-03',
+      endDate: '2026-12-04',
+      isAllDay: true,
+      closureType: 'vacation',
+      label: 'AM',
+      suggestedTestTime: '10:00',
+    },
+    {
+      kind: 'opening',
+      startDate: '2026-12-14',
+      start: '08:30',
+      end: '17:30',
+      isAllDay: false,
+      label: 'Changement jour off',
+      suggestedTestTime: '10:00',
+    },
+    {
+      kind: 'closure',
+      startDate: '2026-12-17',
+      isAllDay: true,
+      closureType: 'holiday',
+      suggestedTestTime: '10:00',
+    },
+    {
+      kind: 'opening',
+      startDate: '2026-12-19',
+      start: '18:00',
+      end: '20:00',
+      isAllDay: false,
+      suggestedTestTime: '19:00',
+    },
+    {
+      kind: 'opening',
+      startDate: '2026-12-20',
+      isAllDay: true,
+      suggestedTestTime: '10:00',
+    },
+  ]);
+});
+
 
 
