@@ -282,7 +282,7 @@ Sur la page publique, la section **Prochains créneaux occupés** présente les 
 
 ---
 
-## 🔐 Variables d'environnement (`.env`) & Accès au Studio (`STUDIO_PASSWORD`)
+## 🔐 Variables d'environnement (`.env`) & Accès protégés (`STUDIO_PASSWORD` / `PUBLIC_PASSWORD`)
 
 Définissez vos variables dans `.env` en local (ou dans les **Environment Variables** de Vercel) :
 - **`CALENDAR_ICS_URL`** : URL secrète iCal (`.ics`) de votre agenda principal (jamais exposée côté client).
@@ -294,8 +294,12 @@ Définissez vos variables dans `.env` en local (ou dans les **Environment Variab
   - Les labels apparaissent sur les créneaux occupés, le statut en réunion et le flux `/api/badge.json` sans jamais révéler les titres privés ni les URL `.ics`.
 - **`TIMEZONE`** : Fuseau horaire IANA utilisé pour calculer votre heure locale (ex. `Europe/Paris`, `Indian/Reunion`).
 - **`STUDIO_PASSWORD`** : Mot de passe pour masquer et protéger l'accès au Studio (générateur de signature, simulateur, horaires & guide) :
-  - Les visiteurs de la page publique et les images de signature (`/api/badge.png`, `/api/badge.svg`) restent accessibles sans mot de passe.
   - L'accès au Studio via `/studio`, `?view=studio` ou le lien discret en pied de page demande le mot de passe configuré avant d'afficher l'interface d'administration.
+- **`PUBLIC_PASSWORD`** *(optionnel)* : Mot de passe pour verrouiller la **page publique** (`/` et `/?view=public`) ainsi que `/api/status` :
+  - S'il est laissé vide ou absent, la page publique reste librement accessible sans authentification.
+  - S'il est défini, les visiteurs doivent saisir ce mot de passe avant de voir votre nom, votre statut en direct, vos horaires et vos créneaux.
+  - S'il est défini **sans** `STUDIO_PASSWORD`, ce mot de passe protège aussi l'accès au Studio ; si les deux sont définis, `PUBLIC_PASSWORD` n'ouvre que la page publique tandis que `STUDIO_PASSWORD` déverrouille le Studio et la page publique.
+  - Les badges d'image pour signatures e-mail (`/api/badge.png`, `/api/badge.svg`) restent accessibles pour permettre leur affichage dans Gmail, Outlook et Apple Mail.
 - **`PERSONAL_JSON`** *(ou **`PERSONAL_JSON_BASE64`**, optionnel)* : Remplace `config/personal.json` en une seule variable (générable en 1 clic via le convertisseur intégré au Studio). Les champs unitaires optionnels **`PROFILE_NAME`**, **`PROFILE_ROLE`**, **`PROFILE_COMPANY`**, **`PROFILE_EMAIL`**, **`PROFILE_BOOKING_URL`**, **`PROFILE_MODE`** restent utilisables en complément et priment sur `PERSONAL_JSON`.
 - **`SCHEDULE_JSON`** *(ou **`SCHEDULE_JSON_BASE64`**, optionnel)* : Surcharge `config/schedule.json` via une chaîne JSON compacte sur 1 ligne (convertisseur JSON → `.env` intégré dans l'onglet **Agenda & Horaires** du Studio). Toute propriété omise hérite automatiquement de `config/schedule.json`.
 - **Variables granulaires `SCHEDULE_*`** *(optionnelles, prioritaires sur `SCHEDULE_JSON` et `config/schedule.json`)* : Permettent de gérer tout l'agenda directement dans `.env` sans JSON :
@@ -305,3 +309,34 @@ Définissez vos variables dans `.env` en local (ou dans les **Environment Variab
   - **Pause déjeuner globale & par jour** : `SCHEDULE_LUNCH_HOURS` *(ou `"off"`)*, `SCHEDULE_LUNCH_START`, `SCHEDULE_LUNCH_END`, `SCHEDULE_LUNCH_LABEL`, `SCHEDULE_LUNCH_ENABLED`, et leurs équivalents suffixés (`SCHEDULE_LUNCH_HOURS_THU="12:00-12:30"`, `SCHEDULE_LUNCH_ENABLED_WED="false"`, `SCHEDULE_LUNCH_START_FRI`, `SCHEDULE_LUNCH_END_FRI`, `SCHEDULE_LUNCH_LABEL_FRI`).
   - **Fermetures & jours fériés (`SCHEDULE_CLOSURES`)** : accepte soit un tableau JSON `[...]`, soit la syntaxe compacte séparée par `;` : `"12-25|Noël|annual; 2026-08-01..2026-08-15|Congés d'été|vacation"` *(ou `"none"`/`"[]"` pour effacer)*.
   - **Ouvertures exceptionnelles (`SCHEDULE_OPENINGS`)** : permet de travailler exceptionnellement une date ou plage de dates normalement fermée ; accepte un tableau JSON `[...]` ou la syntaxe compacte séparée par `;` : `"2026-12-14|08:30-17:30|Travail exceptionnel"` *(heures et label optionnels, `"annual"` pour une récurrence annuelle, ou `"none"`/`"[]"` pour effacer)*. *(Alternative sans `.env` : créez un événement `[Travail]` / `[Congés]` directement dans votre agenda iCal.)*
+
+---
+
+## ✉️ Répondeur automatique Outlook & E-mail (`?view=outlook`)
+
+L'onglet **Répondeur Outlook** (`?view=outlook`) connecte DispoLive à votre messagerie selon **3 modes au choix** (`OUTLOOK_OOO_MODE="powerautomate" | "graph" | "imap"`) pour envoyer ou programmer votre message d'absence avec votre date de reprise :
+
+1. **Mode Power Automate (`OUTLOOK_OOO_MODE="powerautomate"`, nécessite une licence Power Automate Premium)** :
+   - Aucune application Azure Entra ID requise, mais l'action générique *HTTP* requiert **Power Automate Premium** *(non incluse dans l'offre Microsoft 365 Standard)*.
+   - Créez un flux cloud automatisé sur *make.powerautomate.com* :
+     1. **Déclencheur** : *Outlook Office 365 → Lors de l'arrivée d'un nouvel e-mail (V3)*.
+     2. **Condition anti-boucle** (*Contrôle → Condition*, en mode **`Et`**) : vérifiez que **`De`** **`ne contient pas`** `noreply`, `no-reply`, `mailer-daemon`, `postmaster` et votre propre adresse. Laissez *Si non* vide et placez la suite dans ***Si oui***.
+     3. **HTTP + Analyser le JSON** : action *HTTP* (`GET https://<votre-domaine>/api/outlook-ooo/evaluate`, en-tête `Authorization: Bearer <CRON_SECRET>`), suivie de *Opération de données → Analyser le JSON* (*Contenu* = `Corps`, schéma minimal avec `active` booléen, `replySubject`, `replyHtml`, `replyText` et `returnCombined` en chaînes).
+     4. **Condition d'activation** (*Contrôle → Condition*) : `active` **est égal à** **`true`** *(saisi via l'onglet **Expression / fx**, pas en texte simple)*.
+     5. **Réponse (branche *Si oui*)** : *Outlook Office 365 → Répondre à un e-mail (V3)* (`ID de message` = celui du déclencheur, `Corps` = `replyHtml`) **ou** *Envoyer un e-mail (V2)* (`À` = `De`, `Objet` = `replySubject`, `Corps` = `replyHtml`).
+2. **Mode Microsoft Graph OAuth (`OUTLOOK_OOO_MODE="graph"`)** :
+   - Créez une inscription d'application dans *Microsoft Entra ID* (`portal.azure.com`), ajoutez l'URI de redirection `https://<votre-domaine>/api/outlook-oauth/callback`, accordez `User.Read`, `MailboxSettings.ReadWrite` et `offline_access`, puis définissez `OUTLOOK_CLIENT_ID`, `OUTLOOK_CLIENT_SECRET` et optionnellement `OUTLOOK_TENANT_ID`.
+   - DispoLive vérifie d'abord l'état Exchange actuel avant toute écriture afin d'éviter d'effacer l'historique des destinataires déjà prévenus par Outlook.
+3. **Mode IMAP / SMTP (`OUTLOOK_OOO_MODE="imap"`, gratuit sans Entra ID ni Power Automate Premium)** :
+   - Renseignez `OUTLOOK_OOO_MODE="imap"`, `MAIL_IMAP_HOST`, `MAIL_IMAP_PORT`, `MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, `MAIL_USER`, `MAIL_PASS` et `CRON_SECRET` dans `.env` / Vercel *(par défaut Outlook : `outlook.office365.com:993` et `smtp.office365.com:587` ; utilisez un mot de passe d'application si la MFA est active)*.
+   - Redéployez puis cliquez sur **« Tester la connexion IMAP/SMTP »** dans l'onglet *Répondeur Outlook* pour vérifier que votre serveur mail accepte l'authentification classique.
+   - Programmez un cron gratuit (ex. `cron-job.org` toutes les 5 à 10 min) sur `GET https://<votre-domaine>/api/outlook-ooo-sync?mode=imap` avec l'en-tête `Authorization: Bearer <CRON_SECRET>`.
+   - Applique les en-têtes anti-boucle RFC 3834 (`Auto-Submitted`, `Precedence`, `X-Auto-Response-Suppress`), filtre les adresses automatisées (`noreply`, listes de diffusion) et marque chaque message traité avec `\Answered`.
+
+- **Balises utilisables dans votre message modèle** (`OUTLOOK_OOO_TEMPLATE`) :
+  - `{{date_reprise}}`, `{{heure_reprise}}`, `{{reprise}}`, `{{date_reprise_courte}}`, `{{jour_reprise}}`, `{{statut}}`, `{{motif}}`, `{{nom}}`, `{{lien_agenda}}`.
+- **Déclencheurs (`OUTLOOK_OOO_TRIGGERS`) & filtre réunion** :
+  - `holiday` *(congés/fériés, par défaut)*, `off_hours`, `lunch`, `busy`, `dnd`.
+  - Lorsque `busy` est actif, `OUTLOOK_OOO_BUSY_FILTER` permet de cibler `all` *(tous RDV)*, `all_day` *(journée complète uniquement)* ou `min_hours` *(durée ≥ `OUTLOOK_OOO_BUSY_MIN_HOURS` heures)*.
+- **Synchronisation automatique (Cron)** :
+  - Appelez `GET /api/outlook-ooo-sync` avec l'en-tête `Authorization: Bearer <CRON_SECRET>` *(ou `?mode=imap` / `?mode=graph` / `?mode=powerautomate`)*.

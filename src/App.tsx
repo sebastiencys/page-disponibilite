@@ -11,7 +11,9 @@ import { CalendarSchedule } from './components/CalendarSchedule.tsx';
 import { PublicStatusPage } from './components/PublicStatusPage.tsx';
 import { EmailGuideModal } from './components/EmailGuideModal.tsx';
 import { AvailabilitySimulator } from './components/AvailabilitySimulator.tsx';
+import { OutlookOooStudio } from './components/OutlookOooStudio.tsx';
 import { StudioAuthGate } from './components/StudioAuthGate.tsx';
+import { PublicAuthGate } from './components/PublicAuthGate.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import {
   calculateAvailability,
@@ -46,6 +48,7 @@ export default function App() {
       if (view === 'studio' || view === 'signature') return 'signature';
       if (view === 'simulator' || view === 'simulation') return 'simulator';
       if (view === 'schedule') return 'schedule';
+      if (view === 'outlook') return 'outlook';
       if (view === 'guide') return 'guide';
       if (view === 'public') return 'public';
     }
@@ -93,10 +96,14 @@ export default function App() {
     window.history.replaceState(null, '', nextUrl);
   }, [currentTab, publicLang]);
 
-  // Studio authentication state (backed by STUDIO_PASSWORD in .env)
+  // Studio & Public authentication state (backed by STUDIO_PASSWORD / PUBLIC_PASSWORD in .env)
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [passwordRequired, setPasswordRequired] = useState<boolean>(true);
+  const [ownStudioPasswordConfigured, setOwnStudioPasswordConfigured] = useState<boolean>(false);
   const [isStudioAuthenticated, setIsStudioAuthenticated] = useState<boolean>(false);
+  const [publicPasswordRequired, setPublicPasswordRequired] = useState<boolean>(true);
+  const [isPublicAuthenticated, setIsPublicAuthenticated] = useState<boolean>(false);
+  const [publicToken, setPublicToken] = useState<string>('');
   const [studioToken, setStudioToken] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       return sessionStorage.getItem(STUDIO_TOKEN_KEY) || '';
@@ -130,9 +137,19 @@ export default function App() {
 
   const isStudioRoute = currentTab !== 'public';
   const studioLocked = authLoading || (passwordRequired && !isStudioAuthenticated);
+  const publicLocked = authLoading || (publicPasswordRequired && !isPublicAuthenticated);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
+      if (authLoading) {
+        document.title = 'DispoLive';
+        return;
+      }
+      if (publicLocked) {
+        document.title =
+          publicLang === 'en' ? 'DispoLive — Protected Access' : 'DispoLive — Accès protégé';
+        return;
+      }
       const name = profile?.name?.trim();
       const isEnTitle = (currentTab === 'public' || studioLocked) && publicLang === 'en';
       document.title = name
@@ -143,7 +160,7 @@ export default function App() {
         ? 'DispoLive - Live Status & Email Signature Badge'
         : 'DispoLive - Statut & Badge Signature en Temps Réel';
     }
-  }, [profile?.name, currentTab, publicLang, studioLocked]);
+  }, [profile?.name, currentTab, publicLang, studioLocked, publicLocked, authLoading]);
 
   const [icsUrl, setIcsUrl] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -189,20 +206,26 @@ export default function App() {
   // Base URL
   const appBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
-  // Check Studio auth session on mount
-  const checkStudioAuth = useCallback(async (tokenOverride?: string) => {
-    const activeToken = tokenOverride ?? studioToken;
+  // Check Public & Studio auth session on mount
+  const checkAuthStatus = useCallback(async (tokenOverride?: string) => {
+    const activeToken = tokenOverride !== undefined ? tokenOverride : studioToken || publicToken;
     try {
-      const res = await fetch('/api/studio-auth', {
+      const res = await fetch('/api/public-auth', {
         headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : {},
       });
       if (res.ok) {
         const data = await res.json();
-        setPasswordRequired(Boolean(data.passwordRequired));
-        setIsStudioAuthenticated(Boolean(data.authenticated));
-        if (!data.authenticated && activeToken) {
+        setPublicPasswordRequired(Boolean(data.publicPasswordRequired));
+        setIsPublicAuthenticated(Boolean(data.authenticated));
+        setPasswordRequired(Boolean(data.studioPasswordRequired));
+        setOwnStudioPasswordConfigured(Boolean(data.ownStudioPasswordConfigured));
+        setIsStudioAuthenticated(Boolean(data.studioAuthenticated));
+        if (!data.studioAuthenticated && studioToken) {
           sessionStorage.removeItem(STUDIO_TOKEN_KEY);
           setStudioToken('');
+        }
+        if (!data.authenticated && publicToken) {
+          setPublicToken('');
         }
       }
     } catch {
@@ -210,11 +233,11 @@ export default function App() {
     } finally {
       setAuthLoading(false);
     }
-  }, [studioToken]);
+  }, [studioToken, publicToken]);
 
   useEffect(() => {
-    checkStudioAuth();
-  }, [checkStudioAuth]);
+    checkAuthStatus();
+  }, [checkAuthStatus]);
 
   const fallbackStateRef = useRef({
     schedule,
@@ -232,8 +255,11 @@ export default function App() {
   // Fetch live status from server (which evaluates schedule.json + private CALENDAR_ICS_URL + process.env.TIMEZONE)
   const fetchServerStatus = useCallback(
     async (forceRefresh = false, langOverride?: AppLang, tokenOverride?: string) => {
+      if (tokenOverride === undefined && (authLoading || (publicPasswordRequired && !isPublicAuthenticated))) {
+        return;
+      }
       const activeLang = langOverride ?? publicLang;
-      const effectiveToken = tokenOverride ?? studioToken;
+      const effectiveToken = tokenOverride !== undefined ? tokenOverride : studioToken || publicToken;
       try {
         const modeParam = urlModeOverride ? `&mode=${urlModeOverride}` : '';
         const query = `lang=${activeLang}${modeParam}${forceRefresh ? '&refresh=1' : ''}`;
@@ -241,6 +267,12 @@ export default function App() {
         const res = await fetch(endpoint, {
           headers: effectiveToken ? { Authorization: `Bearer ${effectiveToken}` } : {},
         });
+        if (res.status === 401) {
+          setPublicPasswordRequired(true);
+          setIsPublicAuthenticated(false);
+          setPublicToken('');
+          return;
+        }
         if (res.ok) {
           const data = await res.json();
           if (data.availability) {
@@ -300,8 +332,44 @@ export default function App() {
         );
       }
     },
-    [publicLang, studioToken, urlModeOverride]
+    [authLoading, publicPasswordRequired, isPublicAuthenticated, publicLang, studioToken, publicToken, urlModeOverride]
   );
+
+  const handlePublicUnlockSuccess = (newToken: string) => {
+    setPublicToken(newToken);
+    setIsPublicAuthenticated(true);
+    if (!ownStudioPasswordConfigured) {
+      setIsStudioAuthenticated(true);
+    }
+    setAuthLoading(false);
+    void fetchServerStatus(false, publicLang, newToken || studioToken);
+  };
+
+  const handleLockPublic = async () => {
+    try {
+      await fetch('/api/public-auth', { method: 'DELETE' });
+      if (!ownStudioPasswordConfigured && studioToken) {
+        await fetch('/api/studio-auth', { method: 'DELETE' });
+      }
+    } catch {
+      // Ignore network errors on logout
+    }
+    setPublicToken('');
+    setIsPublicAuthenticated(false);
+    if (!ownStudioPasswordConfigured) {
+      sessionStorage.removeItem(STUDIO_TOKEN_KEY);
+      setStudioToken('');
+      setEnvCalendars([]);
+      setIsStudioAuthenticated(false);
+    }
+    setProfile(DEFAULT_PROFILE);
+    setUpcomingSlots([]);
+    setUpcomingAvailableSlots(undefined);
+    setCalendarsSummary([]);
+    setLastSyncedAt(null);
+    setSyncError(null);
+    setCurrentTab('public');
+  };
 
   const handleStudioUnlockSuccess = (newToken: string) => {
     if (newToken) {
@@ -309,6 +377,7 @@ export default function App() {
       setStudioToken(newToken);
     }
     setIsStudioAuthenticated(true);
+    setIsPublicAuthenticated(true);
     setAuthLoading(false);
     void fetchServerStatus(false, publicLang, newToken);
   };
@@ -323,11 +392,17 @@ export default function App() {
     setStudioToken('');
     setEnvCalendars([]);
     setIsStudioAuthenticated(false);
+    if (publicPasswordRequired) {
+      await checkAuthStatus('');
+    }
     setCurrentTab('public');
   };
 
   // Initial check, interval polling every 10 seconds, and immediate refresh when tab wakes up
   useEffect(() => {
+    if (authLoading || (publicPasswordRequired && !isPublicAuthenticated)) {
+      return;
+    }
     fetchServerStatus();
     const syncNow = () => {
       setNow(new Date());
@@ -346,12 +421,14 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', syncNow);
     };
-  }, [fetchServerStatus]);
+  }, [authLoading, publicPasswordRequired, isPublicAuthenticated, fetchServerStatus]);
 
   // Persist icsUrl to localStorage
   useEffect(() => {
     localStorage.setItem(`${LOCAL_STORAGE_KEY}_ics`, icsUrl);
   }, [icsUrl]);
+
+  const effectiveStudioToken = studioToken || (!ownStudioPasswordConfigured ? publicToken : '');
 
   const handleSyncIcs = async (url: string) => {
     setIsSyncing(true);
@@ -360,7 +437,7 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(studioToken ? { Authorization: `Bearer ${studioToken}` } : {}),
+          ...(effectiveStudioToken ? { Authorization: `Bearer ${effectiveStudioToken}` } : {}),
         },
         body: JSON.stringify({ url }),
       });
@@ -384,7 +461,7 @@ export default function App() {
     try {
       const res = await fetch('/api/calendar-refresh', {
         method: 'POST',
-        headers: studioToken ? { Authorization: `Bearer ${studioToken}` } : {},
+        headers: effectiveStudioToken ? { Authorization: `Bearer ${effectiveStudioToken}` } : {},
       });
       if (res.status === 401) {
         setIsStudioAuthenticated(false);
@@ -403,7 +480,7 @@ export default function App() {
         try {
           const res = await fetch('/api/calendar-refresh', {
             method: 'POST',
-            headers: studioToken ? { Authorization: `Bearer ${studioToken}` } : {},
+            headers: effectiveStudioToken ? { Authorization: `Bearer ${effectiveStudioToken}` } : {},
           });
           if (res.status === 401 && passwordRequired) {
             setIsStudioAuthenticated(false);
@@ -415,11 +492,11 @@ export default function App() {
       }
       await fetchServerStatus(forceCalendarSync);
     },
-    [fetchServerStatus, passwordRequired, studioToken]
+    [fetchServerStatus, passwordRequired, effectiveStudioToken]
   );
 
   const failedCalendarsCount = envCalendars.filter(c => !c.ok).length;
-  const headerLang: AppLang = currentTab === 'public' || studioLocked ? publicLang : 'fr';
+  const headerLang: AppLang = currentTab === 'public' || studioLocked || publicLocked ? publicLang : 'fr';
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased selection:bg-indigo-500 selection:text-white transition-colors">
@@ -432,6 +509,7 @@ export default function App() {
         timezone={timezone}
         profileName={profile.name}
         studioLocked={studioLocked}
+        publicLocked={publicLocked}
         passwordRequired={passwordRequired}
         onLockStudio={handleLockStudio}
         isDark={isDark}
@@ -442,7 +520,22 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
-        {currentTab === 'public' && (
+        {currentTab === 'public' && authLoading && (
+          <div className="min-h-[50vh] flex items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+            {publicLang === 'en' ? 'Checking access...' : "Vérification de l'accès..."}
+          </div>
+        )}
+
+        {currentTab === 'public' && !authLoading && publicPasswordRequired && !isPublicAuthenticated && (
+          <PublicAuthGate
+            lang={publicLang}
+            onChangeLang={setPublicLang}
+            onSuccess={handlePublicUnlockSuccess}
+            onGoToStudio={() => setCurrentTab('signature')}
+          />
+        )}
+
+        {currentTab === 'public' && !authLoading && (!publicPasswordRequired || isPublicAuthenticated) && (
           <PublicStatusPage
             profile={profile}
             availability={availability}
@@ -461,6 +554,8 @@ export default function App() {
               await fetchServerStatus();
             }}
             onGoToStudio={() => setCurrentTab('signature')}
+            publicPasswordRequired={publicPasswordRequired}
+            onLockPublic={!isStudioAuthenticated || !ownStudioPasswordConfigured ? handleLockPublic : undefined}
           />
         )}
 
@@ -483,7 +578,16 @@ export default function App() {
               <div className="mb-6 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
                 <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>
-                  Aucun mot de passe défini : ajoutez <code className="font-mono font-bold bg-amber-100 dark:bg-amber-900/60 px-1 py-0.5 rounded">STUDIO_PASSWORD</code> dans votre fichier <code className="font-mono">.env</code> (ou variables d&apos;environnement) pour verrouiller le Studio.
+                  Aucun mot de passe défini : ajoutez <code className="font-mono font-bold bg-amber-100 dark:bg-amber-900/60 px-1 py-0.5 rounded">STUDIO_PASSWORD</code> dans votre fichier <code className="font-mono">.env</code> (ou <code className="font-mono font-bold bg-amber-100 dark:bg-amber-900/60 px-1 py-0.5 rounded">PUBLIC_PASSWORD</code> pour protéger aussi la page publique).
+                </span>
+              </div>
+            )}
+
+            {passwordRequired && !ownStudioPasswordConfigured && publicPasswordRequired && (
+              <div className="mb-6 p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 text-xs text-indigo-900 dark:text-indigo-200 flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span>
+                  Le Studio est actuellement protégé par <code className="font-mono font-bold bg-indigo-100 dark:bg-indigo-900/60 px-1 py-0.5 rounded">PUBLIC_PASSWORD</code>. Ajoutez <code className="font-mono font-bold bg-indigo-100 dark:bg-indigo-900/60 px-1 py-0.5 rounded">STUDIO_PASSWORD</code> dans <code className="font-mono">.env</code> pour utiliser un mot de passe administrateur distinct.
                 </span>
               </div>
             )}
@@ -510,7 +614,7 @@ export default function App() {
                 onRefreshEnvCalendar={handleRefreshEnvCalendar}
                 isSyncing={isSyncing}
                 appBaseUrl={appBaseUrl}
-                studioToken={studioToken}
+                studioToken={effectiveStudioToken}
                 onGoToStudio={() => setCurrentTab('signature')}
               />
             )}
@@ -526,6 +630,15 @@ export default function App() {
                 hasEnvCalendar={hasEnvCalendar}
                 envCalendars={envCalendars}
                 onRefreshEnvCalendar={handleRefreshEnvCalendar}
+              />
+            )}
+
+            {currentTab === 'outlook' && (
+              <OutlookOooStudio
+                profile={profile}
+                timezone={timezone}
+                appBaseUrl={appBaseUrl}
+                studioToken={effectiveStudioToken}
               />
             )}
 

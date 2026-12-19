@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Radio, Calendar, Sparkles, HelpCircle, ArrowLeft, Clock, Sliders, Lock, Sun, Moon, AlertTriangle } from 'lucide-react';
+import { Radio, Calendar, Sparkles, HelpCircle, ArrowLeft, Clock, Sliders, Lock, Sun, Moon, AlertTriangle, MailCheck } from 'lucide-react';
 import { type AppLang, type AvailabilityResult, DEFAULT_PROFILE } from '../lib/availability.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
@@ -11,6 +11,7 @@ interface HeaderProps {
   timezone?: string;
   profileName?: string;
   studioLocked?: boolean;
+  publicLocked?: boolean;
   passwordRequired?: boolean;
   onLockStudio?: () => void;
   isDark?: boolean;
@@ -27,6 +28,7 @@ export const Header: React.FC<HeaderProps> = ({
   timezone = 'Europe/Paris',
   profileName,
   studioLocked = false,
+  publicLocked = false,
   passwordRequired = false,
   onLockStudio,
   isDark = false,
@@ -34,7 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
   calendarErrorCount = 0,
   lang = 'fr',
 }) => {
-  const isPublicOrLocked = currentTab === 'public' || studioLocked;
+  const isPublicOrLocked = currentTab === 'public' || studioLocked || publicLocked;
   const isPublicEn = isPublicOrLocked && lang === 'en';
   const tzCity = timezone.split('/')[1]?.replace('_', ' ') || timezone;
 
@@ -44,6 +46,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'signature', label: 'Générateur de Signature', icon: Sparkles },
     { id: 'simulator', label: 'Simulateur', icon: Sliders },
     { id: 'schedule', label: 'Horaires & Agenda', icon: Calendar },
+    { id: 'outlook', label: 'Répondeur Outlook', icon: MailCheck },
     { id: 'guide', label: 'Guide & Astuces', icon: HelpCircle },
   ];
 
@@ -89,66 +92,77 @@ export const Header: React.FC<HeaderProps> = ({
       <header className="border-b border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-40 shadow-xs transition-colors">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 gap-3">
-            {/* Minimal Profile Brand */}
+            {/* Minimal Profile Brand (neutralized when publicLocked) */}
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-slate-900 dark:from-indigo-500 dark:to-indigo-900 text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
-                {profileName ? profileName.charAt(0) : (DEFAULT_PROFILE.name?.charAt(0) || 'A')}
-              </div>
+              {publicLocked ? (
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white flex items-center justify-center shadow-xs shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+              ) : (
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-slate-900 dark:from-indigo-500 dark:to-indigo-900 text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
+                  {profileName ? profileName.charAt(0) : (DEFAULT_PROFILE.name?.charAt(0) || 'A')}
+                </div>
+              )}
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm sm:text-base tracking-tight truncate">
-                    {profileName || DEFAULT_PROFILE.name}
+                    {publicLocked ? 'DispoLive' : profileName || DEFAULT_PROFILE.name}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Right: Local time, Live Status pill, Theme switch & Studio shortcut ONLY if already unlocked */}
+            {/* Right: Local time, Live Status pill, Theme switch & Studio shortcut ONLY if unlocked */}
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                <Clock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-                <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-200">{currentTimeStr}</span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500">({tzCity})</span>
-              </div>
+              {!publicLocked && (
+                <>
+                  <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <Clock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                    <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-200">{currentTimeStr}</span>
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">({tzCity})</span>
+                  </div>
 
-              {/* Status pill */}
-              <div
-                className="flex items-center gap-2 px-3 py-1.5 rounded-full border shadow-xs whitespace-nowrap"
-                style={{
-                  borderColor: `${availability.badgeColor}40`,
-                  backgroundColor: `${availability.badgeColor}15`,
-                }}
-              >
-                <span className="relative flex h-2.5 w-2.5">
-                  <span
-                    className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
-                    style={{ backgroundColor: availability.dotColor }}
-                  />
-                  <span
-                    className="relative inline-flex rounded-full h-2.5 w-2.5"
-                    style={{ backgroundColor: availability.dotColor }}
-                  />
-                </span>
-                <span
-                  className={`text-xs font-semibold ${
-                    availability.state === 'available'
-                      ? 'text-emerald-700 dark:text-emerald-300'
-                      : availability.state === 'busy'
-                      ? 'text-red-700 dark:text-red-300'
-                      : availability.state === 'away'
-                      ? 'text-amber-700 dark:text-amber-300'
-                      : 'text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {availability.title}
-                </span>
-              </div>
+                  {/* Status pill */}
+                  <div
+                    className="flex items-center gap-2 px-3 py-1.5 rounded-full border shadow-xs whitespace-nowrap"
+                    style={{
+                      borderColor: `${availability.badgeColor}40`,
+                      backgroundColor: `${availability.badgeColor}15`,
+                    }}
+                  >
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span
+                        className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
+                        style={{ backgroundColor: availability.dotColor }}
+                      />
+                      <span
+                        className="relative inline-flex rounded-full h-2.5 w-2.5"
+                        style={{ backgroundColor: availability.dotColor }}
+                      />
+                    </span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        availability.state === 'available'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : availability.state === 'busy'
+                          ? 'text-red-700 dark:text-red-300'
+                          : availability.state === 'away'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {availability.title}
+                    </span>
+                  </div>
 
-              <PWAInstallButton lang={lang} />
+                  <PWAInstallButton lang={lang} />
+                </>
+              )}
+
               {renderThemeToggle()}
 
               {/* Only show Studio shortcut in public header if already authenticated */}
-              {!studioLocked && currentTab === 'public' && (
+              {!publicLocked && !studioLocked && currentTab === 'public' && (
                 <button
                   onClick={() => onSelectTab('signature')}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 bg-slate-50 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-slate-200 dark:border-slate-700 hover:border-indigo-200 dark:hover:border-indigo-800 rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0"

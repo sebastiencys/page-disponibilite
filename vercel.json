@@ -22,6 +22,15 @@
     { "source": "/api/health", "destination": "/api/health" },
     { "source": "/api/fetch-ics", "destination": "/api/fetch-ics" },
     { "source": "/api/studio-auth", "destination": "/api/studio-auth" },
+    { "source": "/api/public-auth", "destination": "/api/public-auth" },
+    { "source": "/api/outlook-oauth/url", "destination": "/api/outlook-oauth?action=url" },
+    { "source": "/api/outlook-oauth/callback", "destination": "/api/outlook-oauth?action=callback" },
+    { "source": "/api/outlook-oauth/callback/", "destination": "/api/outlook-oauth?action=callback" },
+    { "source": "/api/outlook-oauth/session", "destination": "/api/outlook-oauth?action=session" },
+    { "source": "/api/outlook-ooo/evaluate", "destination": "/api/outlook-ooo?action=evaluate" },
+    { "source": "/api/outlook-ooo/feed.xml", "destination": "/api/outlook-ooo?action=feed" },
+    { "source": "/api/outlook-ooo", "destination": "/api/outlook-ooo" },
+    { "source": "/api/outlook-ooo-sync", "destination": "/api/outlook-ooo?action=sync" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
   "headers": [
@@ -43,11 +52,16 @@
       ]
     },
     {
+      "source": "/api/health",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    },
+    {
       "source": "/api/(.*)",
       "headers": [
-        { "key": "Access-Control-Allow-Origin", "value": "*" },
         { "key": "Access-Control-Allow-Methods", "value": "GET, HEAD, POST, DELETE, OPTIONS" },
-        { "key": "Access-Control-Allow-Headers", "value": "Content-Type, Authorization, If-None-Match" },
+        { "key": "Access-Control-Allow-Headers", "value": "Content-Type, Authorization, If-None-Match, X-Cron-Secret, X-Requested-With" },
         { "key": "Access-Control-Expose-Headers", "value": "ETag" },
         { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]

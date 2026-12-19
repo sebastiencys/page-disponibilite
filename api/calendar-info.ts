@@ -3,7 +3,6 @@ import { getSyncedCalendarEvents, hasEnvCalendar } from '../src/server/calendarS
 import { isRequestStudioAuthenticated } from '../src/server/studioAuth.ts';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Cache-Control', 'no-store');

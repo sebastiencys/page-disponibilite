@@ -8,6 +8,8 @@ import {
   CalendarCheck2,
   CalendarOff,
   FlaskConical,
+  Lock,
+  MailCheck,
 } from 'lucide-react';
 
 export const EmailGuideModal: React.FC = () => {
@@ -143,6 +145,26 @@ export const EmailGuideModal: React.FC = () => {
           <p className="leading-relaxed">
             Seules les balises explicites (<code className="font-mono">[Travail]</code>, <code className="font-mono">[DispoLive: Off]</code>, <code className="font-mono">#DispoLive-Travail</code>…) sont reconnues : la balise seule n&apos;affiche que la date (sans libellé par défaut, ni heure si journée entière), et tout texte ajouté après la balise (ex. <code className="font-mono">[Travail] Permanence</code> ou <code className="font-mono">[Off] Pont</code>) devient le libellé affiché. Les rendez-vous ordinaires restent strictement anonymes. Pour des règles permanentes côté serveur, utilisez{' '}
             <code className="font-mono font-semibold">SCHEDULE_OPENINGS</code> / <code className="font-mono font-semibold">SCHEDULE_CLOSURES</code> dans <code className="font-mono">.env</code>, ou testez dans le <strong>Bac à sable du Simulateur</strong>.
+          </p>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 text-xs text-indigo-950 dark:text-indigo-100 space-y-1">
+          <div className="flex items-center gap-2 font-semibold">
+            <Lock className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span>Protéger la page publique par mot de passe (optionnel)</span>
+          </div>
+          <p className="leading-relaxed text-indigo-900/90 dark:text-indigo-200/90">
+            Ajoutez <code className="font-mono font-semibold bg-white/80 dark:bg-slate-900 px-1 py-0.5 rounded">PUBLIC_PASSWORD</code> dans votre <code className="font-mono">.env</code> pour réserver la page publique (et <code className="font-mono">/api/status</code>) aux personnes disposant du mot de passe. Sans cette variable, la page reste librement accessible. Définissez aussi <code className="font-mono font-semibold bg-white/80 dark:bg-slate-900 px-1 py-0.5 rounded">STUDIO_PASSWORD</code> pour séparer l&apos;accès administrateur de l&apos;accès visiteur.
+          </p>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/60 text-xs text-sky-950 dark:text-sky-100 space-y-1">
+          <div className="flex items-center gap-2 font-semibold">
+            <MailCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>Répondeur automatique e-mail &amp; Outlook (3 modes compatibles)</span>
+          </div>
+          <p className="leading-relaxed text-sky-900/90 dark:text-sky-200/90">
+            L&apos;onglet <strong>Répondeur Outlook</strong> permet de personnaliser votre message d&apos;absence avec la date de reprise (<code className="font-mono font-semibold">{'{{date_reprise}}'}</code>, <code className="font-mono font-semibold">{'{{heure_reprise}}'}</code>, <code className="font-mono font-semibold">{'{{reprise}}'}</code>), un filtre optionnel sur la durée des réunions (<em>journée complète</em> ou <em>&ge; X heures</em>), et 3 modes : <strong>Power Automate</strong> via <code className="font-mono font-semibold">/api/outlook-ooo/evaluate</code> (sans accès Entra ID), <strong>Microsoft Graph OAuth</strong>, ou <strong>IMAP / SMTP</strong> via <code className="font-mono font-semibold">/api/outlook-ooo-sync</code>.
           </p>
         </div>
       </div>

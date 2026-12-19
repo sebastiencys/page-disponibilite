@@ -1,29 +1,50 @@
 /**
- * Server-side Studio authentication & stateless HMAC session tokens.
- * Uses STUDIO_PASSWORD from environment variables (.env) — never exposed to clients.
+ * Server-side Studio & Public page authentication & stateless HMAC session tokens.
+ * Uses STUDIO_PASSWORD and optional PUBLIC_PASSWORD from environment variables (.env)
+ * — never exposed to clients.
  */
 
 import crypto from 'node:crypto';
 
 export const STUDIO_COOKIE_NAME = 'dispolive_studio_session';
+export const PUBLIC_COOKIE_NAME = 'dispolive_public_session';
 const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+export type AuthScope = 'studio' | 'public';
 
 export function getConfiguredStudioPassword(): string {
   return process.env.STUDIO_PASSWORD?.trim() || '';
 }
 
-export function isStudioPasswordRequired(): boolean {
+export function getConfiguredPublicPassword(): string {
+  return process.env.PUBLIC_PASSWORD?.trim() || '';
+}
+
+export function isOwnStudioPasswordConfigured(): boolean {
   return getConfiguredStudioPassword().length > 0;
+}
+
+export function isPublicPasswordRequired(): boolean {
+  return getConfiguredPublicPassword().length > 0;
+}
+
+/**
+ * Studio access is protected whenever STUDIO_PASSWORD OR PUBLIC_PASSWORD is configured
+ * (if only PUBLIC_PASSWORD is set, visitors must not be able to bypass it via /studio).
+ */
+export function isStudioPasswordRequired(): boolean {
+  return isOwnStudioPasswordConfigured() || isPublicPasswordRequired();
+}
+
+export function getEffectiveStudioPassword(): string {
+  return getConfiguredStudioPassword() || getConfiguredPublicPassword();
 }
 
 function sha256Buffer(value: string): Buffer {
   return crypto.createHash('sha256').update(value, 'utf8').digest();
 }
 
-export function verifyStudioPassword(
-  candidate: string,
-  configuredPassword: string = getConfiguredStudioPassword()
-): boolean {
+function verifyPasswordExact(candidate: string, configuredPassword: string): boolean {
   if (!configuredPassword) return false;
   if (typeof candidate !== 'string' || candidate.length === 0) return false;
   const a = sha256Buffer(candidate);
@@ -31,18 +52,33 @@ export function verifyStudioPassword(
   return crypto.timingSafeEqual(a, b);
 }
 
-function deriveSigningKey(configuredPassword: string): Buffer {
-  const salt = process.env.STUDIO_SESSION_SECRET?.trim() || 'dispolive-studio-session-v1';
-  return sha256Buffer(`${configuredPassword}::${salt}`);
+export function verifyStudioPassword(
+  candidate: string,
+  configuredPassword: string = getEffectiveStudioPassword()
+): boolean {
+  return verifyPasswordExact(candidate, configuredPassword);
 }
 
-export function createStudioSessionToken(
-  configuredPassword: string = getConfiguredStudioPassword(),
+export function verifyPublicPassword(
+  candidate: string,
+  configuredPassword: string = getConfiguredPublicPassword()
+): boolean {
+  return verifyPasswordExact(candidate, configuredPassword);
+}
+
+function deriveSigningKey(configuredPassword: string, scope: AuthScope): Buffer {
+  const salt = process.env.STUDIO_SESSION_SECRET?.trim() || 'dispolive-studio-session-v1';
+  return sha256Buffer(`${scope}::${configuredPassword}::${salt}`);
+}
+
+function createScopedSessionToken(
+  configuredPassword: string,
+  scope: AuthScope,
   nowMs: number = Date.now(),
   ttlMs: number = DEFAULT_SESSION_TTL_MS
 ): string {
   const expiresAt = nowMs + ttlMs;
-  const key = deriveSigningKey(configuredPassword);
+  const key = deriveSigningKey(configuredPassword, scope);
   const signature = crypto
     .createHmac('sha256', key)
     .update(String(expiresAt))
@@ -50,9 +86,10 @@ export function createStudioSessionToken(
   return `${expiresAt}.${signature}`;
 }
 
-export function verifyStudioSessionToken(
+function verifyScopedSessionToken(
   token: string | undefined | null,
-  configuredPassword: string = getConfiguredStudioPassword(),
+  configuredPassword: string,
+  scope: AuthScope,
   nowMs: number = Date.now()
 ): boolean {
   if (!configuredPassword) return true;
@@ -72,7 +109,7 @@ export function verifyStudioSessionToken(
     return false;
   }
 
-  const key = deriveSigningKey(configuredPassword);
+  const key = deriveSigningKey(configuredPassword, scope);
   const expectedSig = crypto
     .createHmac('sha256', key)
     .update(expiresStr)
@@ -83,6 +120,38 @@ export function verifyStudioSessionToken(
   if (a.length !== b.length) return false;
 
   return crypto.timingSafeEqual(a, b);
+}
+
+export function createStudioSessionToken(
+  configuredPassword: string = getEffectiveStudioPassword(),
+  nowMs: number = Date.now(),
+  ttlMs: number = DEFAULT_SESSION_TTL_MS
+): string {
+  return createScopedSessionToken(configuredPassword, 'studio', nowMs, ttlMs);
+}
+
+export function verifyStudioSessionToken(
+  token: string | undefined | null,
+  configuredPassword: string = getEffectiveStudioPassword(),
+  nowMs: number = Date.now()
+): boolean {
+  return verifyScopedSessionToken(token, configuredPassword, 'studio', nowMs);
+}
+
+export function createPublicSessionToken(
+  configuredPassword: string = getConfiguredPublicPassword(),
+  nowMs: number = Date.now(),
+  ttlMs: number = DEFAULT_SESSION_TTL_MS
+): string {
+  return createScopedSessionToken(configuredPassword, 'public', nowMs, ttlMs);
+}
+
+export function verifyPublicSessionToken(
+  token: string | undefined | null,
+  configuredPassword: string = getConfiguredPublicPassword(),
+  nowMs: number = Date.now()
+): boolean {
+  return verifyScopedSessionToken(token, configuredPassword, 'public', nowMs);
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -104,7 +173,7 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
-export function extractStudioToken(
+function extractBearerToken(
   headers: Record<string, string | string[] | undefined>
 ): string | null {
   const authRaw = headers.authorization ?? headers.Authorization;
@@ -113,25 +182,99 @@ export function extractStudioToken(
     const bearer = authHeader.slice(7).trim();
     if (bearer) return bearer;
   }
-
-  const cookieRaw = headers.cookie ?? headers.Cookie;
-  const cookieHeader = Array.isArray(cookieRaw) ? cookieRaw[0] : cookieRaw;
-  const cookies = parseCookies(cookieHeader);
-  if (cookies[STUDIO_COOKIE_NAME]) {
-    return cookies[STUDIO_COOKIE_NAME];
-  }
-
   return null;
 }
 
+function extractCookieToken(
+  headers: Record<string, string | string[] | undefined>,
+  cookieName: string
+): string | null {
+  const cookieRaw = headers.cookie ?? headers.Cookie;
+  const cookieHeader = Array.isArray(cookieRaw) ? cookieRaw[0] : cookieRaw;
+  const cookies = parseCookies(cookieHeader);
+  return cookies[cookieName] || null;
+}
+
+export function extractStudioToken(
+  headers: Record<string, string | string[] | undefined>
+): string | null {
+  return extractBearerToken(headers) ?? extractCookieToken(headers, STUDIO_COOKIE_NAME);
+}
+
+export function extractPublicToken(
+  headers: Record<string, string | string[] | undefined>
+): string | null {
+  return extractBearerToken(headers) ?? extractCookieToken(headers, PUBLIC_COOKIE_NAME);
+}
+
+/**
+ * Checks if request is authorized for Studio / admin routes.
+ * - If STUDIO_PASSWORD is set: requires a valid 'studio' token signed with STUDIO_PASSWORD.
+ *   (A 'public' token NEVER unlocks Studio when STUDIO_PASSWORD is set.)
+ * - If STUDIO_PASSWORD is unset and PUBLIC_PASSWORD is set: requires a valid 'studio' OR 'public' token
+ *   signed with PUBLIC_PASSWORD.
+ * - If neither is set: returns true.
+ */
 export function isRequestStudioAuthenticated(
   headers: Record<string, string | string[] | undefined>,
-  configuredPassword: string = getConfiguredStudioPassword(),
-  nowMs: number = Date.now()
+  configuredStudioPassword: string = getConfiguredStudioPassword(),
+  nowMs: number = Date.now(),
+  configuredPublicPassword: string = getConfiguredPublicPassword()
 ): boolean {
-  if (!configuredPassword) return true;
-  const token = extractStudioToken(headers);
-  return verifyStudioSessionToken(token, configuredPassword, nowMs);
+  const bearer = extractBearerToken(headers);
+  const studioCookie = extractCookieToken(headers, STUDIO_COOKIE_NAME);
+
+  if (configuredStudioPassword) {
+    return (
+      (bearer ? verifyStudioSessionToken(bearer, configuredStudioPassword, nowMs) : false) ||
+      (studioCookie ? verifyStudioSessionToken(studioCookie, configuredStudioPassword, nowMs) : false)
+    );
+  }
+
+  if (configuredPublicPassword) {
+    const publicCookie = extractCookieToken(headers, PUBLIC_COOKIE_NAME);
+    return (
+      (bearer
+        ? verifyStudioSessionToken(bearer, configuredPublicPassword, nowMs) ||
+          verifyPublicSessionToken(bearer, configuredPublicPassword, nowMs)
+        : false) ||
+      (studioCookie ? verifyStudioSessionToken(studioCookie, configuredPublicPassword, nowMs) : false) ||
+      (publicCookie ? verifyPublicSessionToken(publicCookie, configuredPublicPassword, nowMs) : false)
+    );
+  }
+
+  return true;
+}
+
+/**
+ * Checks if request is authorized for Public page & /api/status.
+ * - If PUBLIC_PASSWORD is unset: returns true.
+ * - If PUBLIC_PASSWORD is set: valid 'public' token (PUBLIC_PASSWORD) OR valid Studio session unlocks it.
+ */
+export function isRequestPublicAuthenticated(
+  headers: Record<string, string | string[] | undefined>,
+  configuredPublicPassword: string = getConfiguredPublicPassword(),
+  nowMs: number = Date.now(),
+  configuredStudioPassword: string = getConfiguredStudioPassword()
+): boolean {
+  if (!configuredPublicPassword) return true;
+
+  const bearer = extractBearerToken(headers);
+  const publicCookie = extractCookieToken(headers, PUBLIC_COOKIE_NAME);
+  if (
+    (bearer && verifyPublicSessionToken(bearer, configuredPublicPassword, nowMs)) ||
+    (publicCookie && verifyPublicSessionToken(publicCookie, configuredPublicPassword, nowMs))
+  ) {
+    return true;
+  }
+
+  // An authenticated Studio owner is also implicitly authorized to view the public status page
+  return isRequestStudioAuthenticated(
+    headers,
+    configuredStudioPassword,
+    nowMs,
+    configuredPublicPassword
+  );
 }
 
 export function isHttpsRequest(
@@ -152,13 +295,29 @@ export function isHttpsRequest(
 export function buildSessionCookieHeader(
   token: string,
   maxAgeSeconds = 12 * 60 * 60,
-  secure = false
+  secure = false,
+  cookieName = STUDIO_COOKIE_NAME
 ): string {
-  return `${STUDIO_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
+  return `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
 }
 
-export function buildClearSessionCookieHeader(secure = false): string {
-  return `${STUDIO_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`;
+export function buildClearSessionCookieHeader(
+  secure = false,
+  cookieName = STUDIO_COOKIE_NAME
+): string {
+  return `${cookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`;
+}
+
+export function buildPublicSessionCookieHeader(
+  token: string,
+  maxAgeSeconds = 12 * 60 * 60,
+  secure = false
+): string {
+  return buildSessionCookieHeader(token, maxAgeSeconds, secure, PUBLIC_COOKIE_NAME);
+}
+
+export function buildClearPublicSessionCookieHeader(secure = false): string {
+  return buildClearSessionCookieHeader(secure, PUBLIC_COOKIE_NAME);
 }
 
 export const AUTH_MAX_FAILURES = 5;

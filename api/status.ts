@@ -19,11 +19,17 @@ import {
   type CalendarEvent,
 } from '../src/lib/availability.ts';
 import { getSyncedCalendarEvents, hasEnvCalendar } from '../src/server/calendarSync.ts';
-import { isRequestStudioAuthenticated } from '../src/server/studioAuth.ts';
+import {
+  isPublicPasswordRequired,
+  isRequestPublicAuthenticated,
+  isRequestStudioAuthenticated,
+} from '../src/server/studioAuth.ts';
 import { computeSemanticWeakEtag, matchesIfNoneMatch } from '../src/server/etag.ts';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (!isPublicPasswordRequired()) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, If-None-Match');
   res.setHeader('Access-Control-Expose-Headers', 'ETag');
@@ -35,6 +41,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
+  }
+
+  if (!isRequestPublicAuthenticated(req.headers)) {
+    if (req.method === 'HEAD') {
+      return res.status(401).end();
+    }
+    return res.status(401).json({
+      error: 'Mot de passe requis pour consulter cette page.',
+      publicAuthRequired: true,
+    });
   }
 
   if (req.method === 'HEAD') {

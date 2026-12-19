@@ -1,9 +1,12 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
   isStudioPasswordRequired,
+  isOwnStudioPasswordConfigured,
+  isPublicPasswordRequired,
   verifyStudioPassword,
   createStudioSessionToken,
   isRequestStudioAuthenticated,
+  isRequestPublicAuthenticated,
   isHttpsRequest,
   buildSessionCookieHeader,
   buildClearSessionCookieHeader,
@@ -14,7 +17,6 @@ import {
 } from '../src/server/studioAuth.ts';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Cache-Control', 'no-store');
@@ -29,10 +31,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const secureCookie = isHttpsRequest(req.headers, Boolean((req.socket as any)?.encrypted));
 
   const passwordRequired = isStudioPasswordRequired();
+  const ownStudioPasswordConfigured = isOwnStudioPasswordConfigured();
+  const publicPasswordRequired = isPublicPasswordRequired();
 
   if (req.method === 'GET') {
     const authenticated = isRequestStudioAuthenticated(req.headers);
-    return res.status(200).json({ passwordRequired, authenticated });
+    const publicAuthenticated = isRequestPublicAuthenticated(req.headers);
+    return res.status(200).json({
+      passwordRequired,
+      ownStudioPasswordConfigured,
+      authenticated,
+      publicPasswordRequired,
+      publicAuthenticated,
+    });
   }
 
   if (req.method === 'DELETE') {
@@ -45,7 +56,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ authenticated: true, passwordRequired: false, token: '' });
     }
 
-    const clientIp = extractClientIp(req.headers, req.socket?.remoteAddress);
+    const clientIp = `studio:${extractClientIp(req.headers, req.socket?.remoteAddress)}`;
     const rateCheck = checkAuthRateLimit(clientIp);
     if (!rateCheck.allowed) {
       res.setHeader('Retry-After', String(rateCheck.retryAfterSeconds));

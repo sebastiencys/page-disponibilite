@@ -2,13 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   verifyStudioPassword,
+  verifyPublicPassword,
   createStudioSessionToken,
   verifyStudioSessionToken,
+  createPublicSessionToken,
+  verifyPublicSessionToken,
   extractStudioToken,
+  extractPublicToken,
   isRequestStudioAuthenticated,
+  isRequestPublicAuthenticated,
   isHttpsRequest,
   buildSessionCookieHeader,
   buildClearSessionCookieHeader,
+  buildPublicSessionCookieHeader,
+  buildClearPublicSessionCookieHeader,
   extractClientIp,
   checkAuthRateLimit,
   recordAuthFailure,
@@ -135,6 +142,63 @@ test('isHttpsRequest & cookie helpers enforce Secure flag when served over HTTPS
 
   assert.ok(!buildClearSessionCookieHeader(false).includes('; Secure'));
   assert.ok(buildClearSessionCookieHeader(true).endsWith('; Secure'));
+
+  const pubCookie = buildPublicSessionCookieHeader('pub.1', 3600, true);
+  assert.ok(pubCookie.startsWith('dispolive_public_session='));
+  assert.ok(pubCookie.endsWith('; Secure'));
+  assert.ok(buildClearPublicSessionCookieHeader(false).startsWith('dispolive_public_session=;'));
 });
 
+test('public vs studio token scope isolation and single PUBLIC_PASSWORD fallback', () => {
+  const samePwd = 'shared-secret-value';
+  const studioPwd = 'studio-secret-value';
+  const publicPwd = 'public-secret-value';
+  const now = 1700000000000;
+
+  assert.equal(verifyPublicPassword(publicPwd, publicPwd), true);
+  assert.equal(verifyPublicPassword('wrong', publicPwd), false);
+  assert.equal(verifyPublicPassword('anything', ''), false);
+
+  // Even when PUBLIC_PASSWORD === STUDIO_PASSWORD, a public token must NEVER validate as a studio token
+  const publicTokenWithSamePwd = createPublicSessionToken(samePwd, now, 60_000);
+  assert.equal(verifyPublicSessionToken(publicTokenWithSamePwd, samePwd, now + 1000), true);
+  assert.equal(verifyStudioSessionToken(publicTokenWithSamePwd, samePwd, now + 1000), false);
+  assert.equal(
+    isRequestStudioAuthenticated({ authorization: `Bearer ${publicTokenWithSamePwd}` }, samePwd, now + 1000, samePwd),
+    false
+  );
+
+  // When both passwords are set: public token unlocks public only; studio token unlocks both
+  const pubTok = createPublicSessionToken(publicPwd, now, 60_000);
+  const stuTok = createStudioSessionToken(studioPwd, now, 60_000);
+
+  assert.equal(isRequestPublicAuthenticated({}, publicPwd, now + 1000, studioPwd), false);
+  assert.equal(
+    isRequestPublicAuthenticated({ authorization: `Bearer ${pubTok}` }, publicPwd, now + 1000, studioPwd),
+    true
+  );
+  assert.equal(
+    isRequestPublicAuthenticated({ authorization: `Bearer ${stuTok}` }, publicPwd, now + 1000, studioPwd),
+    true
+  );
+  assert.equal(
+    isRequestStudioAuthenticated({ authorization: `Bearer ${pubTok}` }, studioPwd, now + 1000, publicPwd),
+    false
+  );
+  assert.equal(
+    isRequestStudioAuthenticated({ authorization: `Bearer ${stuTok}` }, studioPwd, now + 1000, publicPwd),
+    true
+  );
+
+  // When ONLY PUBLIC_PASSWORD is set (STUDIO_PASSWORD empty): protects both public and studio (prevents /studio bypass)
+  assert.equal(isRequestStudioAuthenticated({}, '', now + 1000, publicPwd), false);
+  assert.equal(
+    isRequestStudioAuthenticated({ authorization: `Bearer ${pubTok}` }, '', now + 1000, publicPwd),
+    true
+  );
+  assert.equal(
+    extractPublicToken({ cookie: 'dispolive_public_session=abc%2Edef' }),
+    'abc.def'
+  );
+});
 

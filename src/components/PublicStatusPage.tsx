@@ -66,6 +66,8 @@ interface PublicStatusPageProps {
   syncError?: string | null;
   onRefresh?: () => Promise<void> | void;
   onGoToStudio?: () => void;
+  publicPasswordRequired?: boolean;
+  onLockPublic?: () => void;
 }
 
 const DAY_LABELS_BY_LANG: Record<AppLang, Record<DayOfWeek, string>> = {
@@ -104,6 +106,8 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
   syncError = null,
   onRefresh,
   onGoToStudio,
+  publicPasswordRequired = false,
+  onLockPublic,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
@@ -975,6 +979,20 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
             >
               <Lock className="w-3 h-3" />
               <span>{isEn ? 'Settings' : 'Accès Paramètres'}</span>
+            </button>
+          </>
+        )}
+        {publicPasswordRequired && onLockPublic && (
+          <>
+            <span className="text-slate-300 dark:text-slate-700 text-[11px]">•</span>
+            <button
+              type="button"
+              onClick={onLockPublic}
+              className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-red-600 dark:text-slate-500 dark:hover:text-red-400 font-medium transition-colors cursor-pointer"
+              title={isEn ? 'Lock page and close access session' : 'Verrouiller la page et fermer la session'}
+            >
+              <Lock className="w-3 h-3" />
+              <span>{isEn ? 'Lock page' : 'Verrouiller la page'}</span>
             </button>
           </>
         )}
