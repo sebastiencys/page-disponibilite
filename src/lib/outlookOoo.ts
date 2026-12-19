@@ -51,10 +51,15 @@ export interface OutlookTemplateVariables {
   date_reprise_courte: string;
   jour_reprise: string;
   heure_reprise: string;
+  date_du_jour: string;
+  heure_actuelle: string;
   statut: string;
   sous_titre: string;
   motif: string;
   nom: string;
+  prenom: string;
+  nom_famille: string;
+  email: string;
   poste: string;
   entreprise: string;
   lien_agenda: string;
@@ -544,6 +549,17 @@ export function extractReasonFromTitle(title: string): string {
   return title.trim();
 }
 
+export function splitPersonFullName(fullName: string): { firstName: string; lastName: string } {
+  const clean = fullName.trim().replace(/\s+/g, ' ');
+  if (!clean) return { firstName: '', lastName: '' };
+  const idx = clean.indexOf(' ');
+  if (idx === -1) return { firstName: clean, lastName: '' };
+  return {
+    firstName: clean.slice(0, idx).trim(),
+    lastName: clean.slice(idx + 1).trim(),
+  };
+}
+
 export function buildOutlookTemplateVariables(
   now: Date,
   availability: AvailabilityResult,
@@ -561,6 +577,16 @@ export function buildOutlookTemplateVariables(
     timeZone,
     lang
   );
+  const fullName = profile.name?.trim() || 'DispoLive';
+  const { firstName, lastName } = splitPersonFullName(fullName);
+  const nowParts = getZonedDateParts(now, timeZone);
+  const nowDayName = (lang === 'en' ? DAYS_EN : DAYS_FR)[nowParts.dayOfWeek];
+  const nowMonthName = (lang === 'en' ? MONTHS_EN : MONTHS_FR)[nowParts.month - 1];
+  const todayLong =
+    lang === 'en'
+      ? `${nowDayName}, ${nowMonthName} ${nowParts.day}, ${nowParts.year}`
+      : `${nowDayName} ${nowParts.day} ${nowMonthName} ${nowParts.year}`;
+  const currentTime = formatTimeShort(now, timeZone, lang);
 
   return {
     reprise: returnInfo.returnCombined,
@@ -568,10 +594,15 @@ export function buildOutlookTemplateVariables(
     date_reprise_courte: returnInfo.returnDateShort,
     jour_reprise: returnInfo.returnDayName,
     heure_reprise: returnInfo.returnTime || (lang === 'en' ? 'opening' : "l'ouverture"),
+    date_du_jour: todayLong,
+    heure_actuelle: currentTime,
     statut: availability.title || (lang === 'en' ? 'Away' : 'Absent'),
     sous_titre: availability.subtitle || '',
     motif: extractReasonFromTitle(availability.title || ''),
-    nom: profile.name?.trim() || 'DispoLive',
+    nom: fullName,
+    prenom: firstName,
+    nom_famille: lastName,
+    email: profile.email?.trim() || '',
     poste: profile.role?.trim() || '',
     entreprise: profile.company?.trim() || '',
     lien_agenda: profile.bookingUrl?.trim() || '',
@@ -589,6 +620,10 @@ const TAG_ALIASES: Record<string, keyof OutlookTemplateVariables> = {
   return_day: 'jour_reprise',
   heure_reprise: 'heure_reprise',
   return_time: 'heure_reprise',
+  date_du_jour: 'date_du_jour',
+  today: 'date_du_jour',
+  heure_actuelle: 'heure_actuelle',
+  current_time: 'heure_actuelle',
   statut: 'statut',
   status: 'statut',
   sous_titre: 'sous_titre',
@@ -597,27 +632,41 @@ const TAG_ALIASES: Record<string, keyof OutlookTemplateVariables> = {
   reason: 'motif',
   nom: 'nom',
   name: 'nom',
+  full_name: 'nom',
+  nom_complet: 'nom',
+  prenom: 'prenom',
+  first_name: 'prenom',
+  firstname: 'prenom',
+  nom_famille: 'nom_famille',
+  last_name: 'nom_famille',
+  lastname: 'nom_famille',
+  surname: 'nom_famille',
+  email: 'email',
+  courriel: 'email',
   poste: 'poste',
   role: 'poste',
   entreprise: 'entreprise',
   company: 'entreprise',
   lien_agenda: 'lien_agenda',
-  booking_url: 'booking_url' as never,
+  booking_url: 'lien_agenda',
 };
-
-// Fix alias mapping cleanly
-TAG_ALIASES.booking_url = 'lien_agenda';
 
 export function renderOutlookOooTemplate(
   template: string,
-  variables: OutlookTemplateVariables
+  variables: OutlookTemplateVariables,
+  opts?: { escapeHtmlValues?: boolean }
 ): string {
   const safeTemplate = (template || DEFAULT_OUTLOOK_OOO_TEMPLATE_FR).trim();
   const replaced = safeTemplate.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (full, rawKey: string) => {
     const mapped = TAG_ALIASES[rawKey.toLowerCase()];
     if (!mapped) return full;
-    return variables[mapped] ?? '';
+    const rawVal = variables[mapped] ?? '';
+    return opts?.escapeHtmlValues ? escapeOutlookHtml(rawVal) : rawVal;
   });
+
+  if (opts?.escapeHtmlValues) {
+    return replaced.trim();
+  }
 
   // Clean up redundant spaces before punctuation / blank lines created by empty optional tags
   return replaced
@@ -635,6 +684,96 @@ export function escapeOutlookHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export function isHtmlOutlookTemplate(raw: string): boolean {
+  if (!raw?.trim()) return false;
+  return /<\/?(?:html|body|div|p|br|table|thead|tbody|tfoot|tr|td|th|a|img|span|strong|b|em|i|u|ul|ol|li|h[1-6]|hr)\b[^>]*>/i.test(
+    raw
+  );
+}
+
+/**
+ * Extracts the inner markup of a full HTML document (<body>...</body>) if present.
+ */
+export function extractEmailBodyInnerHtml(rawHtml: string): string {
+  const match = rawHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  return (match ? match[1] : rawHtml).trim();
+}
+
+/**
+ * Sanitizes email/signature HTML so it stays safe for preview and outbound Outlook replies.
+ * Preserves tables, links, images (http/https/data:image/*), and inline styles needed by email signatures.
+ */
+export function sanitizeOutlookEmailHtml(rawHtml: string): string {
+  let out = rawHtml
+    // Strip HTML comments (including MS Office conditional comments that can hide scripts)
+    .replace(/<!--[\s\S]*?-->/g, '')
+    // Strip dangerous container elements and their contents
+    .replace(
+      /<\s*(script|iframe|object|embed|applet|form|svg|math|noscript|textarea|select|button)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+      ''
+    )
+    // Strip dangling/self-closing dangerous tags
+    .replace(
+      /<\s*\/?\s*(script|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|svg|math)\b[^>]*\/?\s*>/gi,
+      ''
+    )
+    // Strip inline event handlers (onClick, onError, etc.), srcdoc, and formaction
+    .replace(
+      /\s+(?:on[a-z0-9_-]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+      ''
+    );
+
+  // Neutralize dangerous URL schemes in href/src/background attributes
+  out = out.replace(
+    /(\s+(?:href|src|background)\s*=\s*)(["']?)([\s\S]*?)\2(?=[\s>/])/gi,
+    (_full, prefix: string, quote: string, rawVal: string) => {
+      const val = rawVal.trim();
+      const compact = val.replace(/[\x00-\x20]+/g, '').toLowerCase();
+      const isDangerous =
+        compact.startsWith('javascript:') ||
+        compact.startsWith('vbscript:') ||
+        (compact.startsWith('data:') && !compact.startsWith('data:image/'));
+      if (isDangerous) {
+        return `${prefix}${quote}#${quote}`;
+      }
+      return `${prefix}${quote}${rawVal}${quote}`;
+    }
+  );
+
+  // Neutralize CSS expressions / javascript: URLs inside style attributes
+  out = out.replace(
+    /(\s+style\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    (_full, prefix: string, quote: string, rawStyle: string) => {
+      const cleaned = rawStyle
+        .replace(/expression\s*\([^)]*\)/gi, '')
+        .replace(/url\s*\(\s*['"]?\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^)]*\)/gi, '')
+        .replace(/(?:javascript|vbscript)\s*:/gi, '');
+      return `${prefix}${quote}${cleaned}${quote}`;
+    }
+  );
+
+  return out.trim();
+}
+
+export function stripHtmlToPlainText(html: string): string {
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<\/td>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#92;/gi, '\\')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function formatReplyMessageHtml(plainText: string): string {
   const escaped = escapeOutlookHtml(plainText.trim());
   const paragraphs = escaped.split(/\n{2,}/).filter(Boolean);
@@ -643,6 +782,64 @@ export function formatReplyMessageHtml(plainText: string): string {
     .map(p => `<p style="margin:0 0 12px 0;">${p.replace(/\n/g, '<br />')}</p>`)
     .join('');
   return `<html><body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;">${body}</body></html>`;
+}
+
+export function wrapEmailBodyIfNeeded(html: string): string {
+  const trimmed = html.trim();
+  if (!trimmed) return '';
+  if (/<html\b/i.test(trimmed)) return trimmed;
+  return `<html><body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;">${trimmed}</body></html>`;
+}
+
+/**
+ * Converts HTML template/signature markup into single-quoted attribute form with no raw
+ * double quotes, backslashes, or newlines so Power Automate's RSS summary chip can sit
+ * safely inside a JSON string value.
+ */
+export function makeHtmlJsonSafe(sanitizedHtml: string): string {
+  let out = sanitizedHtml
+    .replace(/\r\n/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\\/g, '&#92;');
+  // Convert double-quoted HTML attributes to single-quoted attributes
+  out = out.replace(/=\s*"([^"]*)"/g, (_m, val: string) => `='${val.replace(/'/g, '&#39;')}'`);
+  // Encode any remaining literal double quotes in text nodes
+  out = out.replace(/"/g, '&#34;');
+  return out.trim();
+}
+
+/**
+ * Appends an imported HTML email signature cleanly to either a plain-text or HTML template.
+ */
+export function appendHtmlSignatureToTemplate(
+  currentTemplate: string,
+  rawSignatureHtml: string
+): string {
+  const cleanSig = sanitizeOutlookEmailHtml(extractEmailBodyInnerHtml(rawSignatureHtml));
+  if (!cleanSig) return currentTemplate;
+
+  const base = currentTemplate.trim();
+  if (!base) {
+    return wrapEmailBodyIfNeeded(cleanSig);
+  }
+
+  if (isHtmlOutlookTemplate(base)) {
+    const wrappedSig = `<div style="margin-top:16px;">${cleanSig}</div>`;
+    if (/<\/body>/i.test(base)) {
+      return base.replace(/<\/body>/i, `${wrappedSig}\n</body>`);
+    }
+    return `${base}\n${wrappedSig}`;
+  }
+
+  // Convert plain-text paragraphs into HTML while preserving {{tags}} verbatim
+  const paragraphs = base
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .filter(Boolean)
+    .map(p => `<p style="margin:0 0 12px 0;">${p.replace(/\n/g, '<br />')}</p>`)
+    .join('\n');
+  return `${paragraphs}\n<div style="margin-top:16px;">\n${cleanSig}\n</div>`;
 }
 
 function toGraphUtcDateTimeString(date: Date): string {
@@ -660,8 +857,11 @@ export function buildGraphAutomaticRepliesPayload(params: {
 }): {
   shouldBeActive: boolean;
   matchedTrigger: OutlookOooTrigger | null;
+  isHtml: boolean;
   renderedText: string;
   renderedInternalText: string;
+  renderedHtml: string;
+  renderedInternalHtml: string;
   variables: OutlookTemplateVariables;
   payload: GraphAutomaticRepliesSetting;
 } {
@@ -685,10 +885,31 @@ export function buildGraphAutomaticRepliesPayload(params: {
     lang
   );
 
-  const renderedText = renderOutlookOooTemplate(config.template, variables);
-  const renderedInternalText = config.internalTemplate?.trim()
-    ? renderOutlookOooTemplate(config.internalTemplate, variables)
-    : renderedText;
+  const extIsHtml = isHtmlOutlookTemplate(config.template);
+  const intRawTemplate = config.internalTemplate?.trim() ? config.internalTemplate : config.template;
+  const intIsHtml = isHtmlOutlookTemplate(intRawTemplate);
+
+  const externalHtml = extIsHtml
+    ? wrapEmailBodyIfNeeded(
+        renderOutlookOooTemplate(sanitizeOutlookEmailHtml(config.template), variables, {
+          escapeHtmlValues: true,
+        })
+      )
+    : formatReplyMessageHtml(renderOutlookOooTemplate(config.template, variables));
+  const internalHtml = intIsHtml
+    ? wrapEmailBodyIfNeeded(
+        renderOutlookOooTemplate(sanitizeOutlookEmailHtml(intRawTemplate), variables, {
+          escapeHtmlValues: true,
+        })
+      )
+    : formatReplyMessageHtml(renderOutlookOooTemplate(intRawTemplate, variables));
+
+  const renderedText = extIsHtml
+    ? stripHtmlToPlainText(externalHtml)
+    : renderOutlookOooTemplate(config.template, variables);
+  const renderedInternalText = intIsHtml
+    ? stripHtmlToPlainText(internalHtml)
+    : renderOutlookOooTemplate(intRawTemplate, variables);
 
   const { active, matchedTrigger } = shouldTriggerOutlookOoo(availability, config, {
     now,
@@ -700,17 +921,17 @@ export function buildGraphAutomaticRepliesPayload(params: {
     return {
       shouldBeActive: false,
       matchedTrigger: null,
+      isHtml: extIsHtml,
       renderedText,
       renderedInternalText,
+      renderedHtml: externalHtml,
+      renderedInternalHtml: internalHtml,
       variables,
       payload: {
         status: 'disabled',
       },
     };
   }
-
-  const externalHtml = formatReplyMessageHtml(renderedText);
-  const internalHtml = formatReplyMessageHtml(renderedInternalText);
 
   const endDate =
     availability.nextChangeDate &&
@@ -722,8 +943,11 @@ export function buildGraphAutomaticRepliesPayload(params: {
     return {
       shouldBeActive: true,
       matchedTrigger,
+      isHtml: extIsHtml,
       renderedText,
       renderedInternalText,
+      renderedHtml: externalHtml,
+      renderedInternalHtml: internalHtml,
       variables,
       payload: {
         status: 'scheduled',
@@ -745,8 +969,11 @@ export function buildGraphAutomaticRepliesPayload(params: {
   return {
     shouldBeActive: true,
     matchedTrigger,
+    isHtml: extIsHtml,
     renderedText,
     renderedInternalText,
+    renderedHtml: externalHtml,
+    renderedInternalHtml: internalHtml,
     variables,
     payload: {
       status: 'alwaysEnabled',
@@ -855,12 +1082,12 @@ export function buildPowerAutomateEvaluatePayload(params: {
   const subjectPrefix = lang === 'en' ? 'Automatic reply' : 'Réponse automatique';
   const statusTitle = built.variables.statut;
   const replySubject = `${subjectPrefix} : ${statusTitle}`;
-  const replyHtml = formatReplyMessageHtml(built.renderedText);
 
   return {
     ok: true,
     active: built.shouldBeActive,
     matchedTrigger: built.matchedTrigger,
+    isHtml: built.isHtml,
     availabilityStatus: params.availability.status,
     statusTitle,
     reason: built.variables.motif,
@@ -871,9 +1098,9 @@ export function buildPowerAutomateEvaluatePayload(params: {
     returnCombined: returnInfo.returnCombined,
     replySubject,
     replyText: built.renderedText,
-    replyHtml,
+    replyHtml: built.renderedHtml,
     internalReplyText: built.renderedInternalText,
-    internalReplyHtml: formatReplyMessageHtml(built.renderedInternalText),
+    internalReplyHtml: built.renderedInternalHtml,
     externalAudience: params.config.externalAudience,
     scheduledStartUtc: built.payload.scheduledStartDateTime?.dateTime || null,
     scheduledEndUtc: built.payload.scheduledEndDateTime?.dateTime || null,
@@ -976,6 +1203,7 @@ export interface OutlookRssFeedPayload {
   active: boolean;
   externalAudience: OutlookExternalAudience;
   replyText: string;
+  replyHtml?: string;
   replySubject: string;
   statusTitle: string;
   evaluatedAt: string;
@@ -987,7 +1215,9 @@ export function buildOutlookOooRssXml(params: OutlookRssFeedPayload): string {
   const lang: AppLang = params.lang === 'en' ? 'en' : 'fr';
   const itemTitle = params.active ? 'OOO_ON' : 'OOO_OFF';
   const descriptionRaw = params.active
-    ? formatReplyMessageHtmlForJson(params.replyText)
+    ? params.replyHtml?.trim()
+      ? makeHtmlJsonSafe(sanitizeOutlookEmailHtml(params.replyHtml))
+      : formatReplyMessageHtmlForJson(params.replyText)
     : lang === 'en'
     ? `Auto-reply inactive (${params.statusTitle || 'Open'})`
     : `Répondeur inactif (${params.statusTitle || 'En ligne'})`;

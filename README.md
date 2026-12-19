@@ -316,27 +316,62 @@ Définissez vos variables dans `.env` en local (ou dans les **Environment Variab
 
 L'onglet **Répondeur Outlook** (`?view=outlook`) connecte DispoLive à votre messagerie selon **3 modes au choix** (`OUTLOOK_OOO_MODE="powerautomate" | "graph" | "imap"`) pour envoyer ou programmer votre message d'absence avec votre date de reprise :
 
-1. **Mode Power Automate (`OUTLOOK_OOO_MODE="powerautomate"`, nécessite une licence Power Automate Premium)** :
-   - Aucune application Azure Entra ID requise, mais l'action générique *HTTP* requiert **Power Automate Premium** *(non incluse dans l'offre Microsoft 365 Standard)*.
-   - Créez un flux cloud automatisé sur *make.powerautomate.com* :
-     1. **Déclencheur** : *Outlook Office 365 → Lors de l'arrivée d'un nouvel e-mail (V3)*.
-     2. **Condition anti-boucle** (*Contrôle → Condition*, en mode **`Et`**) : vérifiez que **`De`** **`ne contient pas`** `noreply`, `no-reply`, `mailer-daemon`, `postmaster` et votre propre adresse. Laissez *Si non* vide et placez la suite dans ***Si oui***.
-     3. **HTTP + Analyser le JSON** : action *HTTP* (`GET https://<votre-domaine>/api/outlook-ooo/evaluate`, en-tête `Authorization: Bearer <CRON_SECRET>`), suivie de *Opération de données → Analyser le JSON* (*Contenu* = `Corps`, schéma minimal avec `active` booléen, `replySubject`, `replyHtml`, `replyText` et `returnCombined` en chaînes).
-     4. **Condition d'activation** (*Contrôle → Condition*) : `active` **est égal à** **`true`** *(saisi via l'onglet **Expression / fx**, pas en texte simple)*.
-     5. **Réponse (branche *Si oui*)** : *Outlook Office 365 → Répondre à un e-mail (V3)* (`ID de message` = celui du déclencheur, `Corps` = `replyHtml`) **ou** *Envoyer un e-mail (V2)* (`À` = `De`, `Objet` = `replySubject`, `Corps` = `replyHtml`).
+1. **Mode Power Automate (`OUTLOOK_OOO_MODE="powerautomate"`)** :
+   - **Option gratuite (recommandée) — Flux RSS standard (sans licence Premium ni Entra ID)** :
+     - Définissez `CRON_SECRET` *(ou un jeton dédié `OUTLOOK_RSS_TOKEN`)* dans `.env` / Vercel puis redéployez.
+     - DispoLive expose un flux RSS 2.0 sécurisé en lecture seule : `GET https://<votre-domaine>/api/outlook-ooo/feed.xml?token=<jeton-dérivé>` *(l'URL complète prête à copier est affichée dans l'onglet Répondeur Outlook ; votre `CRON_SECRET` brut n'apparaît jamais dans l'URL)*.
+     - **Important sur Vercel** : utilisez toujours votre **vrai domaine Vercel déployé** *(jamais une URL de prévisualisation `ais-dev-...` / `ais-pre-...`, qui renvoie du HTML)*. Les réglages actifs lus par ce flux sont ceux des variables d'environnement (`OUTLOOK_OOO_ENABLED`, `OUTLOOK_OOO_TRIGGERS`, etc.).
+     - Créez un **Flux cloud planifié** sur *make.powerautomate.com* :
+       1. **Déclencheur** : *Planification → Périodicité* (ex. toutes les 15 minutes).
+       2. **Lire le statut** : connecteur standard gratuit *RSS → Répertorier tous les éléments de flux RSS* avec votre URL secrète `/api/outlook-ooo/feed.xml?token=...`.
+       3. **Condition** (*Contrôle → Condition*) : **Titre du flux** (`title`) **est égal à** `OOO_ON` *(Power Automate ajoute automatiquement la boucle « Pour chaque »)*.
+       4. **Mettre à jour Outlook** : dans ***Si oui*** ET ***Si non***, ajoutez *Office 365 Outlook → Envoyer une requête HTTP* (`Méthode` = `PATCH`, `URI` = `https://graph.microsoft.com/v1.0/me/mailboxSettings`, `Type de contenu` = `application/json`) :
+          - **Corps (*Si oui*, activer)** :
+            ```json
+            {
+              "automaticRepliesSetting": {
+                "status": "alwaysEnabled",
+                "externalAudience": "all",
+                "internalReplyMessage": "__RESUME__",
+                "externalReplyMessage": "__RESUME__"
+              }
+            }
+            ```
+            *(Remplacez chaque `__RESUME__` — en gardant les guillemets `"` — par la puce dynamique **Résumé du flux** / `summary` issue de l'action RSS.)*
+          - **Corps (*Si non*, désactiver)** :
+            ```json
+            {
+              "automaticRepliesSetting": {
+                "status": "disabled"
+              }
+            }
+            ```
+     - **Écrasement** : à chaque exécution où `OOO_ON` est retourné, ce `PATCH` remplace le texte du répondeur Outlook par celui calculé par DispoLive (et le coupe si `OOO_OFF`).
+   - **Alternative directe — API JSON (action *HTTP*, nécessite une licence Power Automate Premium)** :
+     - Créez un flux cloud automatisé sur *make.powerautomate.com* :
+       1. **Déclencheur** : *Outlook Office 365 → Lors de l'arrivée d'un nouvel e-mail (V3)*.
+       2. **Condition anti-boucle** (*Contrôle → Condition*, en mode **`Et`**) : vérifiez que **`De`** **`ne contient pas`** `noreply`, `no-reply`, `mailer-daemon`, `postmaster` et votre propre adresse. Laissez *Si non* vide et placez la suite dans ***Si oui***.
+       3. **HTTP + Analyser le JSON** : action *HTTP* (`GET https://<votre-domaine>/api/outlook-ooo/evaluate`, en-tête `Authorization: Bearer <CRON_SECRET>`), suivie de *Opération de données → Analyser le JSON* (*Contenu* = `Corps`, schéma minimal avec `active` booléen, `replySubject`, `replyHtml`, `replyText` et `returnCombined` en chaînes).
+       4. **Condition d'activation** (*Contrôle → Condition*) : `active` **est égal à** **`true`** *(saisi via l'onglet **Expression / fx**, pas en texte simple)*.
+       5. **Réponse (branche *Si oui*)** : *Outlook Office 365 → Répondre à un e-mail (V3)* (`ID de message` = celui du déclencheur, `Corps` = `replyHtml`) **ou** *Envoyer un e-mail (V2)* (`À` = `De`, `Objet` = `replySubject`, `Corps` = `replyHtml`).
 2. **Mode Microsoft Graph OAuth (`OUTLOOK_OOO_MODE="graph"`)** :
    - Créez une inscription d'application dans *Microsoft Entra ID* (`portal.azure.com`), ajoutez l'URI de redirection `https://<votre-domaine>/api/outlook-oauth/callback`, accordez `User.Read`, `MailboxSettings.ReadWrite` et `offline_access`, puis définissez `OUTLOOK_CLIENT_ID`, `OUTLOOK_CLIENT_SECRET` et optionnellement `OUTLOOK_TENANT_ID`.
    - DispoLive vérifie d'abord l'état Exchange actuel avant toute écriture afin d'éviter d'effacer l'historique des destinataires déjà prévenus par Outlook.
-3. **Mode IMAP / SMTP (`OUTLOOK_OOO_MODE="imap"`, gratuit sans Entra ID ni Power Automate Premium)** :
-   - Renseignez `OUTLOOK_OOO_MODE="imap"`, `MAIL_IMAP_HOST`, `MAIL_IMAP_PORT`, `MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, `MAIL_USER`, `MAIL_PASS` et `CRON_SECRET` dans `.env` / Vercel *(par défaut Outlook : `outlook.office365.com:993` et `smtp.office365.com:587` ; utilisez un mot de passe d'application si la MFA est active)*.
+3. **Mode IMAP / SMTP (`OUTLOOK_OOO_MODE="imap"`, boîtes mail standard sans Entra ID)** :
+   - Renseignez `OUTLOOK_OOO_MODE="imap"`, `MAIL_IMAP_HOST`, `MAIL_IMAP_PORT`, `MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, `MAIL_USER`, `MAIL_PASS` et `CRON_SECRET` dans `.env` / Vercel *(utilisez un mot de passe d'application si la MFA est active)*.
+   - **Note Microsoft 365 / Outlook.com** : si le test renvoie `Login is disabled`, le serveur bloque définitivement l'authentification IMAP par mot de passe (*Basic Auth / `LOGINDISABLED`*) ; utilisez alors plutôt le **flux RSS Power Automate gratuit** ci-dessus ou **Microsoft Graph OAuth**.
    - Redéployez puis cliquez sur **« Tester la connexion IMAP/SMTP »** dans l'onglet *Répondeur Outlook* pour vérifier que votre serveur mail accepte l'authentification classique.
    - Programmez un cron gratuit (ex. `cron-job.org` toutes les 5 à 10 min) sur `GET https://<votre-domaine>/api/outlook-ooo-sync?mode=imap` avec l'en-tête `Authorization: Bearer <CRON_SECRET>`.
    - Applique les en-têtes anti-boucle RFC 3834 (`Auto-Submitted`, `Precedence`, `X-Auto-Response-Suppress`), filtre les adresses automatisées (`noreply`, listes de diffusion) et marque chaque message traité avec `\Answered`.
 
-- **Balises utilisables dans votre message modèle** (`OUTLOOK_OOO_TEMPLATE`) :
-  - `{{date_reprise}}`, `{{heure_reprise}}`, `{{reprise}}`, `{{date_reprise_courte}}`, `{{jour_reprise}}`, `{{statut}}`, `{{motif}}`, `{{nom}}`, `{{lien_agenda}}`.
+- **Modèle texte ou HTML & signature** (`OUTLOOK_OOO_TEMPLATE`) :
+  - Utilisez les boutons **`+ Signature .html`**, **`Importer .html`** et **`Exporter .html`** directement dans l'éditeur (prévisualisation isolée *Aperçu / HTML* + export du rendu final `.html`).
+  - Le HTML est nettoyé (scripts, iframes, gestionnaires d'événements et liens non sûrs retirés) et automatiquement converti sans guillemets doubles bruts pour le flux RSS Power Automate.
+- **Balises utilisables dans votre message modèle** :
+  - Retour & statut : `{{date_reprise}}`, `{{heure_reprise}}`, `{{reprise}}`, `{{date_reprise_courte}}`, `{{jour_reprise}}`, `{{date_du_jour}}`, `{{heure_actuelle}}`, `{{statut}}`, `{{motif}}`.
+  - Identité & contact : `{{nom}}` *(nom complet)*, `{{prenom}}`, `{{nom_famille}}`, `{{poste}}`, `{{entreprise}}`, `{{email}}`, `{{lien_agenda}}`.
 - **Déclencheurs (`OUTLOOK_OOO_TRIGGERS`) & filtre réunion** :
-  - `holiday` *(congés/fériés, par défaut)*, `off_hours`, `lunch`, `busy`, `dnd`.
+  - Liste séparée par virgules parmi `holiday` *(congés/fériés, par défaut)*, `off_hours`, `lunch`, `busy`, `dnd`. Exemple : `OUTLOOK_OOO_TRIGGERS="holiday,off_hours,busy"`.
   - Lorsque `busy` est actif, `OUTLOOK_OOO_BUSY_FILTER` permet de cibler `all` *(tous RDV)*, `all_day` *(journée complète uniquement)* ou `min_hours` *(durée ≥ `OUTLOOK_OOO_BUSY_MIN_HOURS` heures)*.
 - **Synchronisation automatique (Cron)** :
   - Appelez `GET /api/outlook-ooo-sync` avec l'en-tête `Authorization: Bearer <CRON_SECRET>` *(ou `?mode=imap` / `?mode=graph` / `?mode=powerautomate`)*.

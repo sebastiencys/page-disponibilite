@@ -15,6 +15,18 @@ import {
   renderOutlookOooTemplate,
   formatReplyMessageHtml,
   formatOutlookConfigToEnvLines,
+  buildOutlookTemplateVariables,
+  splitPersonFullName,
+  isHtmlOutlookTemplate,
+  sanitizeOutlookEmailHtml,
+  stripHtmlToPlainText,
+  makeHtmlJsonSafe,
+  appendHtmlSignatureToTemplate,
+  buildPowerAutomateEvaluatePayload,
+  escapeXml,
+  formatReplyMessageHtmlForJson,
+  sanitizeRssLinkUrl,
+  buildOutlookOooRssXml,
 } from './outlookOoo.ts';
 
 const BASE_SCHEDULE: ScheduleConfig = {
@@ -136,10 +148,15 @@ test('formatReplyMessageHtml escapes untrusted HTML characters safely', () => {
     date_reprise_courte: '22/12/2026',
     jour_reprise: 'mardi',
     heure_reprise: '08h30',
+    date_du_jour: 'jeudi 17 décembre 2026',
+    heure_actuelle: '10h00',
     statut: 'En congés <script>alert(1)</script>',
     sous_titre: '',
     motif: '',
     nom: 'Alice & Bob',
+    prenom: 'Alice',
+    nom_famille: '& Bob',
+    email: 'alice@example.com',
     poste: '',
     entreprise: '',
     lien_agenda: '',
@@ -216,7 +233,6 @@ test('formatOutlookConfigToEnvLines escapes newlines and quotes cleanly', () => 
   assert.ok(out.includes('OUTLOOK_REFRESH_TOKEN="rt_secret_val"'));
 });
 
-import { buildPowerAutomateEvaluatePayload } from './outlookOoo.ts';
 
 test('busyFilter supports all_day and min_hours thresholds without triggering on short meetings', () => {
   const shortMeeting: CalendarEvent = {
@@ -370,12 +386,6 @@ test('buildPowerAutomateEvaluatePayload returns structured fields and HTML body 
   assert.equal(pa.graphAutomaticRepliesPayload.status, 'scheduled');
 });
 
-import {
-  escapeXml,
-  formatReplyMessageHtmlForJson,
-  sanitizeRssLinkUrl,
-  buildOutlookOooRssXml,
-} from './outlookOoo.ts';
 
 test('escapeXml, formatReplyMessageHtmlForJson, and sanitizeRssLinkUrl neutralize dangerous input and keep JSON valid', () => {
   assert.equal(escapeXml('a < b & "c" \'d\'\x00'), 'a &lt; b &amp; &quot;c&quot; &apos;d&apos;');
@@ -419,5 +429,123 @@ test('buildOutlookOooRssXml emits OOO_ON / OOO_OFF with deterministic guid and n
   assert.ok(offXml.includes('<description>Répondeur inactif (Disponible)</description>'));
   assert.ok(offXml.includes('dispolive-ooo:off:contactsOnly:'));
 });
+
+
+test('splitPersonFullName and new template tags differentiate full name, first name, last name, email, and today date', () => {
+  assert.deepEqual(splitPersonFullName('Sébastien CHEN-YEN-SU'), {
+    firstName: 'Sébastien',
+    lastName: 'CHEN-YEN-SU',
+  });
+  assert.deepEqual(splitPersonFullName('Jean-Luc Picard'), {
+    firstName: 'Jean-Luc',
+    lastName: 'Picard',
+  });
+  assert.deepEqual(splitPersonFullName('Alice'), { firstName: 'Alice', lastName: '' });
+
+  const now = new Date('2026-12-16T10:00:00+01:00');
+  const avail = calculateAvailability(now, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr');
+  const vars = buildOutlookTemplateVariables(
+    now,
+    avail,
+    BASE_SCHEDULE,
+    [],
+    { name: 'Claire Martin', email: 'claire@acme.fr', role: 'Lead', company: 'Acme' },
+    'Europe/Paris',
+    'fr'
+  );
+  assert.equal(vars.nom, 'Claire Martin');
+  assert.equal(vars.prenom, 'Claire');
+  assert.equal(vars.nom_famille, 'Martin');
+  assert.equal(vars.email, 'claire@acme.fr');
+  assert.ok(vars.date_du_jour.includes('16 décembre 2026'));
+  assert.equal(vars.heure_actuelle, '10h00');
+
+  const rendered = renderOutlookOooTemplate('{{prenom}} / {{nom_famille}} ({{nom}}) — {{email}}', vars);
+  assert.equal(rendered, 'Claire / Martin (Claire Martin) — claire@acme.fr');
+});
+
+test('sanitizeOutlookEmailHtml strips scripts/handlers/unsafe URLs and preserves signature layout', () => {
+  const dirty =
+    '<table cellpadding="0"><tr><td><a href="https://acme.fr" onclick="alert(1)">Site</a>' +
+    '<a href="javascript:alert(2)">Bad</a>' +
+    '<img src="https://acme.fr/logo.png" onerror="evil()" style="width:120px;background:url(javascript:evil())" />' +
+    '<script>alert("xss")</script><iframe src="https://evil.test"></iframe></td></tr></table>';
+  const clean = sanitizeOutlookEmailHtml(dirty);
+  assert.equal(clean.includes('<script'), false);
+  assert.equal(clean.includes('<iframe'), false);
+  assert.equal(clean.includes('onclick'), false);
+  assert.equal(clean.includes('onerror'), false);
+  assert.equal(clean.includes('javascript:'), false);
+  assert.ok(clean.includes('<table cellpadding="0">'));
+  assert.ok(clean.includes('href="https://acme.fr"'));
+  assert.ok(clean.includes('src="https://acme.fr/logo.png"'));
+});
+
+test('appendHtmlSignatureToTemplate, buildGraphAutomaticRepliesPayload, and RSS XML handle HTML signatures safely', () => {
+  const mixed = appendHtmlSignatureToTemplate(
+    'Bonjour,\n\nAbsent ({{nom}}).',
+    '<html><body><table><tr><td><strong>{{prenom}}</strong> <a href="https://acme.fr">Acme</a></td></tr></table></body></html>'
+  );
+  assert.equal(isHtmlOutlookTemplate(mixed), true);
+  assert.ok(mixed.includes('<p style="margin:0 0 12px 0;">Bonjour,</p>'));
+  assert.ok(mixed.includes('<table>'));
+  assert.equal(mixed.includes('<body>'), false);
+
+  const now = new Date('2026-12-16T10:00:00+01:00');
+  const holidayEvent: CalendarEvent = {
+    id: 'h1',
+    title: '[Congés] Vacances <script>alert(1)</script>',
+    start: '2026-12-16T00:00:00+01:00',
+    end: '2026-12-18T00:00:00+01:00',
+    isAllDay: true,
+    allDayStartDate: '2026-12-16',
+    allDayEndDate: '2026-12-18',
+    isBusy: true,
+  };
+  const { schedule: remSchedule, events: remEvents } = applyCalendarScheduleDirectives(
+    BASE_SCHEDULE,
+    [holidayEvent],
+    'Europe/Paris'
+  );
+  const avail = calculateAvailability(now, remSchedule, remEvents, undefined, 'Europe/Paris', 'fr');
+  const built = buildGraphAutomaticRepliesPayload({
+    now,
+    availability: avail,
+    schedule: remSchedule,
+    events: remEvents,
+    profile: { name: 'Claire Martin' },
+    config: {
+      ...DEFAULT_OUTLOOK_OOO_CONFIG,
+      enabled: true,
+      triggers: ['holiday'],
+      template: `${mixed}\n<p>{{statut}}</p>`,
+    },
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(built.isHtml, true);
+  assert.ok(built.renderedHtml.includes('<strong>Claire</strong>'));
+  assert.equal(built.renderedHtml.includes('<script>alert(1)</script>'), false);
+  assert.ok(built.renderedHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(stripHtmlToPlainText(built.renderedHtml).includes('Claire Acme'));
+
+  const jsonSafe = makeHtmlJsonSafe(built.renderedHtml);
+  assert.equal(jsonSafe.includes('"'), false);
+  assert.doesNotThrow(() => JSON.parse(`{"body":"${jsonSafe}"}`));
+
+  const rssXml = buildOutlookOooRssXml({
+    active: true,
+    externalAudience: 'all',
+    replyText: built.renderedText,
+    replyHtml: built.renderedHtml,
+    replySubject: 'Réponse automatique',
+    statusTitle: 'Congés',
+    evaluatedAt: '2026-12-16T10:00:00Z',
+    lang: 'fr',
+  });
+  assert.ok(rssXml.includes('<title>OOO_ON</title>'));
+  assert.ok(rssXml.includes('&lt;strong&gt;Claire&lt;/strong&gt;'));
+  assert.ok(rssXml.includes('href=&apos;https://acme.fr&apos;'));
+});
+
 
 

@@ -1496,6 +1496,7 @@ export async function handleApiRequest(
       active: payload.active,
       externalAudience: payload.externalAudience,
       replyText: payload.replyText,
+      replyHtml: payload.replyHtml,
       replySubject: payload.replySubject,
       statusTitle: payload.statusTitle,
       evaluatedAt: payload.evaluatedAt,

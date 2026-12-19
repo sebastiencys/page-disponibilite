@@ -23,12 +23,20 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   Rss,
+  Upload,
+  Download,
+  Code2,
+  Eye,
 } from 'lucide-react';
 import type { UserProfile } from '../lib/availability.ts';
 import {
   DEFAULT_OUTLOOK_OOO_CONFIG,
   DEFAULT_OUTLOOK_OOO_TEMPLATE_FR,
   DEFAULT_OUTLOOK_OOO_TEMPLATE_EN,
+  isHtmlOutlookTemplate,
+  sanitizeOutlookEmailHtml,
+  appendHtmlSignatureToTemplate,
+  formatReplyMessageHtml,
   type OutlookOooConfig,
   type OutlookOooTrigger,
   type OutlookExternalAudience,
@@ -95,8 +103,11 @@ interface PowerAutomateEvaluatePayload {
 interface OutlookPreviewState {
   shouldBeActive: boolean;
   matchedTrigger: OutlookOooTrigger | null;
+  isHtml?: boolean;
   renderedText: string;
   renderedInternalText: string;
+  renderedHtml?: string;
+  renderedInternalHtml?: string;
   variables: OutlookTemplateVariables;
   payload: GraphAutomaticRepliesSetting;
 }
@@ -163,9 +174,16 @@ const TEMPLATE_TAGS: Array<{ tag: string; label: string }> = [
   { tag: '{{reprise}}', label: 'Date + heure' },
   { tag: '{{date_reprise_courte}}', label: 'Date JJ/MM/AAAA' },
   { tag: '{{jour_reprise}}', label: 'Jour semaine' },
+  { tag: '{{date_du_jour}}', label: 'Date du jour' },
+  { tag: '{{heure_actuelle}}', label: 'Heure actuelle' },
   { tag: '{{statut}}', label: 'Statut DispoLive' },
   { tag: '{{motif}}', label: 'Motif agenda' },
-  { tag: '{{nom}}', label: 'Votre nom' },
+  { tag: '{{nom}}', label: 'Nom complet' },
+  { tag: '{{prenom}}', label: 'Prénom' },
+  { tag: '{{nom_famille}}', label: 'Nom' },
+  { tag: '{{poste}}', label: 'Poste' },
+  { tag: '{{entreprise}}', label: 'Entreprise' },
+  { tag: '{{email}}', label: 'E-mail' },
   { tag: '{{lien_agenda}}', label: 'Lien agenda' },
 ];
 
@@ -264,6 +282,9 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   const [loadingEnvExport, setLoadingEnvExport] = useState(false);
 
   const templateRef = useRef<HTMLTextAreaElement | null>(null);
+  const htmlImportInputRef = useRef<HTMLInputElement | null>(null);
+  const htmlImportModeRef = useRef<'replace' | 'signature'>('replace');
+  const [previewViewMode, setPreviewViewMode] = useState<'visual' | 'html'>('visual');
   const popupTimerRef = useRef<number | null>(null);
   const testTimeRef = useRef<string>('');
   const lastSyncedSignatureRef = useRef<string>('');
@@ -694,6 +715,60 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(k => (k === key ? null : k)), 2000);
     }
+  };
+
+  const triggerHtmlImport = (mode: 'replace' | 'signature') => {
+    htmlImportModeRef.current = mode;
+    if (htmlImportInputRef.current) {
+      htmlImportInputRef.current.value = '';
+      htmlImportInputRef.current.click();
+    }
+  };
+
+  const handleHtmlFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      setErrorMsg('Le fichier HTML est trop volumineux (max 512 Ko).');
+      return;
+    }
+    try {
+      const rawContent = await file.text();
+      const sanitized = sanitizeOutlookEmailHtml(rawContent);
+      if (!sanitized) {
+        setErrorMsg('Le fichier HTML sélectionné ne contient aucun contenu exploitable.');
+        return;
+      }
+      setErrorMsg(null);
+      if (htmlImportModeRef.current === 'signature') {
+        handleConfigChange(prev => ({
+          ...prev,
+          template: appendHtmlSignatureToTemplate(prev.template, sanitized),
+        }));
+        setSuccessMsg(`Signature HTML ajoutée depuis « ${file.name} ».`);
+      } else {
+        handleConfigChange(prev => ({
+          ...prev,
+          template: sanitized,
+        }));
+        setSuccessMsg(`Modèle HTML importé depuis « ${file.name} ».`);
+      }
+      window.setTimeout(() => setSuccessMsg(null), 3500);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Impossible de lire le fichier HTML.');
+    }
+  };
+
+  const handleDownloadHtmlFile = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleGenerateEnvExport = async () => {
@@ -1761,17 +1836,69 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
             </div>
 
             {/* Main Template Editor */}
-            <div>
-              <label
-                htmlFor="outlook-ooo-template"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
-              >
-                Message modèle du répondeur automatique
-              </label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="outlook-ooo-template"
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Message modèle du répondeur automatique
+                  </label>
+                  {isHtmlOutlookTemplate(config.template) && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300">
+                      Mode HTML
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    ref={htmlImportInputRef}
+                    type="file"
+                    accept=".html,.htm,.txt,text/html,text/plain"
+                    onChange={e => void handleHtmlFileSelected(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => triggerHtmlImport('signature')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
+                    title="Ajouter votre signature HTML en bas du message actuel"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>+ Signature .html</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerHtmlImport('replace')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                    title="Remplacer le message par un fichier HTML complet"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Importer .html</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadHtmlFile(
+                        'modele-repondeur.html',
+                        isHtmlOutlookTemplate(config.template)
+                          ? sanitizeOutlookEmailHtml(config.template)
+                          : formatReplyMessageHtml(config.template)
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                    title="Exporter ce modèle (avec balises) en fichier .html"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Exporter .html</span>
+                  </button>
+                </div>
+              </div>
               <textarea
                 id="outlook-ooo-template"
                 ref={templateRef}
-                rows={7}
+                rows={8}
                 value={config.template}
                 onChange={e =>
                   handleConfigChange(prev => ({ ...prev, template: e.target.value }))
@@ -1779,6 +1906,9 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                 className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono leading-relaxed rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 placeholder={DEFAULT_OUTLOOK_OOO_TEMPLATE_FR}
               />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Texte simple ou HTML acceptés : les scripts et attributs dangereux sont automatiquement nettoyés à l&apos;import et à l&apos;envoi.
+              </p>
             </div>
 
             {/* Optional separate internal message */}
@@ -1905,22 +2035,96 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
             )}
 
             {/* Rendered Email Preview */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-              <div className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                <span>Rendu du message envoyé</span>
-                <button
-                  type="button"
-                  onClick={() => preview && handleCopy('preview', preview.renderedText)}
-                  className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                >
-                  {copiedKey === 'preview' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedKey === 'preview' ? 'Copié' : 'Copier'}</span>
-                </button>
-              </div>
-              <div className="p-4 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[140px]">
-                {preview?.renderedText || 'Chargement de l’aperçu...'}
-              </div>
-            </div>
+            {(() => {
+              const previewHtml =
+                preview?.renderedHtml ||
+                (preview?.renderedText ? formatReplyMessageHtml(preview.renderedText) : '');
+              const hasRichHtml = Boolean(preview?.isHtml || isHtmlOutlookTemplate(config.template));
+              return (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                  <div className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    <div className="flex items-center gap-2">
+                      <span>Rendu du message envoyé</span>
+                      <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-600 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewViewMode('visual')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] cursor-pointer ${
+                            previewViewMode === 'visual'
+                              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                          }`}
+                        >
+                          <Eye className="w-2.5 h-2.5" />
+                          <span>Aperçu</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewViewMode('html')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] cursor-pointer ${
+                            previewViewMode === 'html'
+                              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                          }`}
+                        >
+                          <Code2 className="w-2.5 h-2.5" />
+                          <span>HTML</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          preview &&
+                          handleCopy(
+                            'preview',
+                            previewViewMode === 'html' ? previewHtml : preview.renderedText
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        {copiedKey === 'preview' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>
+                          {copiedKey === 'preview'
+                            ? 'Copié'
+                            : previewViewMode === 'html'
+                            ? 'Copier HTML'
+                            : 'Copier'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          previewHtml && handleDownloadHtmlFile('repondeur-outlook.html', previewHtml)
+                        }
+                        className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                        title="Télécharger le HTML final avec balises résolues"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>.html</span>
+                      </button>
+                    </div>
+                  </div>
+                  {previewViewMode === 'html' ? (
+                    <pre className="p-3.5 bg-slate-950 text-slate-100 text-[10px] font-mono overflow-x-auto max-h-64 whitespace-pre-wrap break-all leading-relaxed">
+                      {previewHtml || 'Chargement du HTML...'}
+                    </pre>
+                  ) : hasRichHtml && previewHtml ? (
+                    <iframe
+                      sandbox=""
+                      title="Aperçu HTML du message"
+                      srcDoc={previewHtml}
+                      className="w-full min-h-[200px] bg-white border-0"
+                    />
+                  ) : (
+                    <div className="p-4 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[140px]">
+                      {preview?.renderedText || 'Chargement de l’aperçu...'}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row gap-2.5">

@@ -220,6 +220,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       active: payload.active,
       externalAudience: payload.externalAudience,
       replyText: payload.replyText,
+      replyHtml: payload.replyHtml,
       replySubject: payload.replySubject,
       statusTitle: payload.statusTitle,
       evaluatedAt: payload.evaluatedAt,
