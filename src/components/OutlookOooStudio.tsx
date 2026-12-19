@@ -2115,7 +2115,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                       sandbox=""
                       title="Aperçu HTML du message"
                       srcDoc={previewHtml}
-                      className="w-full min-h-[200px] bg-white border-0"
+                      className="w-full min-h-[280px] bg-white border-0"
                     />
                   ) : (
                     <div className="p-4 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[140px]">
@@ -2245,6 +2245,11 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     <span>{copiedKey === 'env' ? 'Copié' : 'Copier'}</span>
                   </button>
                 </div>
+                {isHtmlOutlookTemplate(config.template) && (
+                  <p className="text-[11px] text-amber-300/90 leading-relaxed">
+                    Format <code className="font-mono">b64:...</code> sur une seule ligne : évite que Vercel n&apos;échappe les guillemets HTML (<code className="font-mono">\&quot;</code>). Dans l&apos;interface Vercel, collez la valeur avec ou sans les guillemets extérieurs : les deux sont automatiquement pris en charge.
+                  </p>
+                )}
                 <pre className="text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
                   {envExport}
                 </pre>

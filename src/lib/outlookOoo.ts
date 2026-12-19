@@ -203,6 +203,66 @@ export function normalizeBusyMinHours(raw: unknown): number {
   return Math.min(24, Math.max(0.25, Math.round(num * 4) / 4));
 }
 
+export function encodeTemplateBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function decodeTemplateBase64Utf8(b64: string): string {
+  const binary = atob(b64.replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+/**
+ * Normalizes OUTLOOK_OOO_TEMPLATE / OUTLOOK_OOO_INTERNAL_TEMPLATE values read from .env or Vercel UI:
+ * - Decodes "b64:..." UTF-8 Base64 payloads losslessly (recommended for HTML signatures on Vercel)
+ * - Repairs over-escaped HTML quotes (\" or \\\") and literal \n / \t sequences pasted into Vercel UI
+ */
+export function normalizeEnvOutlookTemplate(raw: string): string {
+  let val = raw.trim();
+  if (!val) return '';
+
+  // Strip surrounding double quotes when the value came from a copied .env assignment
+  if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+    const inner = val.slice(1, -1);
+    if (
+      inner.startsWith('b64:') ||
+      /\\+"/.test(inner) ||
+      /\\n/.test(inner) ||
+      /\\r/.test(inner)
+    ) {
+      val = inner;
+    }
+  }
+
+  if (val.startsWith('b64:')) {
+    try {
+      const decoded = decodeTemplateBase64Utf8(val.slice(4));
+      if (decoded.trim()) return decoded.trim();
+    } catch {
+      // Fall through if malformed Base64
+    }
+  }
+
+  // Repair literal escaped newlines/tabs stored by Vercel UI
+  val = val.replace(/\\+r\\+n/g, '\n').replace(/\\+n/g, '\n').replace(/\\+r/g, '\n').replace(/\\+t/g, '\t');
+
+  // Repair double/triple-escaped quotes inside HTML tags (e.g. style=\"...\" or style=\\\"...\\\")
+  if (/<[a-z/!][^>]*\\+"/i.test(val) || /=\\+"/.test(val)) {
+    val = val.replace(/\\+"/g, '"').replace(/\\+'/g, "'").replace(/\\\\/g, '\\');
+  }
+
+  return val.trim();
+}
+
 export function resolveOutlookOooConfigFromEnv(
   env: Record<string, string | undefined> | undefined = typeof process !== 'undefined'
     ? (process.env as Record<string, string | undefined>)
@@ -267,11 +327,11 @@ export function resolveOutlookOooConfigFromEnv(
     }
 
     if (env.OUTLOOK_OOO_TEMPLATE?.trim()) {
-      config.template = env.OUTLOOK_OOO_TEMPLATE.replace(/\\n/g, '\n');
+      config.template = normalizeEnvOutlookTemplate(env.OUTLOOK_OOO_TEMPLATE);
     }
 
     if (env.OUTLOOK_OOO_INTERNAL_TEMPLATE?.trim()) {
-      config.internalTemplate = env.OUTLOOK_OOO_INTERNAL_TEMPLATE.replace(/\\n/g, '\n');
+      config.internalTemplate = normalizeEnvOutlookTemplate(env.OUTLOOK_OOO_INTERNAL_TEMPLATE);
     }
 
     if (env.OUTLOOK_OOO_EXTERNAL_AUDIENCE?.trim()) {
@@ -1110,6 +1170,16 @@ export function buildPowerAutomateEvaluatePayload(params: {
   };
 }
 
+function serializeEnvTemplateValue(template: string): string {
+  // First undo any accidentally pasted over-escaping before exporting
+  const clean = normalizeEnvOutlookTemplate(template) || template;
+  if (isHtmlOutlookTemplate(clean)) {
+    // Use lossless single-line UTF-8 Base64 for HTML templates so Vercel UI never corrupts quotes/backslashes
+    return `b64:${encodeTemplateBase64Utf8(clean)}`;
+  }
+  return clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n');
+}
+
 export function formatOutlookConfigToEnvLines(
   config: OutlookOooConfig,
   refreshToken?: string
@@ -1119,7 +1189,7 @@ export function formatOutlookConfigToEnvLines(
     `OUTLOOK_OOO_MODE="${config.deliveryMode}"`,
     `OUTLOOK_OOO_TRIGGERS="${config.triggers.join(',')}"`,
     `OUTLOOK_OOO_EXTERNAL_AUDIENCE="${config.externalAudience}"`,
-    `OUTLOOK_OOO_TEMPLATE="${config.template.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n')}"`,
+    `OUTLOOK_OOO_TEMPLATE="${serializeEnvTemplateValue(config.template)}"`,
   ];
   if (config.busyFilter !== 'all') {
     lines.push(`OUTLOOK_OOO_BUSY_FILTER="${config.busyFilter}"`);
@@ -1129,7 +1199,7 @@ export function formatOutlookConfigToEnvLines(
   }
   if (config.internalTemplate?.trim()) {
     lines.push(
-      `OUTLOOK_OOO_INTERNAL_TEMPLATE="${config.internalTemplate.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n')}"`
+      `OUTLOOK_OOO_INTERNAL_TEMPLATE="${serializeEnvTemplateValue(config.internalTemplate)}"`
     );
   }
   if (refreshToken) {

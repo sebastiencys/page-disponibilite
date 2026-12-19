@@ -27,6 +27,9 @@ import {
   formatReplyMessageHtmlForJson,
   sanitizeRssLinkUrl,
   buildOutlookOooRssXml,
+  normalizeEnvOutlookTemplate,
+  encodeTemplateBase64Utf8,
+  decodeTemplateBase64Utf8,
 } from './outlookOoo.ts';
 
 const BASE_SCHEDULE: ScheduleConfig = {
@@ -547,5 +550,55 @@ test('appendHtmlSignatureToTemplate, buildGraphAutomaticRepliesPayload, and RSS 
   assert.ok(rssXml.includes('href=&apos;https://acme.fr&apos;'));
 });
 
+test('normalizeEnvOutlookTemplate repairs triple-escaped Vercel HTML quotes and decodes b64: payloads', () => {
+  const brokenVercelValue =
+    '"<p style=\\\\\\"margin:0 0 12px 0;\\\\\\">Bonjour,</p>\\n<table border=\\\\\\"0\\\\\\" cellpadding=\\\\\\"0\\\\\\"><tr><td><img src=\\\\\\"https://www.bethesda.re/logo.png\\\\\\" alt=\\\\\\"Clinique BETHESDA\\\\\\" /></td></tr></table>"';
 
+  const repaired = normalizeEnvOutlookTemplate(brokenVercelValue);
+  assert.equal(
+    repaired,
+    '<p style="margin:0 0 12px 0;">Bonjour,</p>\n<table border="0" cellpadding="0"><tr><td><img src="https://www.bethesda.re/logo.png" alt="Clinique BETHESDA" /></td></tr></table>'
+  );
+  assert.equal(repaired.includes('\\"'), false);
+  assert.ok(repaired.includes('border="0"'));
+  assert.ok(repaired.includes('src="https://www.bethesda.re/logo.png"'));
+  assert.ok(repaired.includes('alt="Clinique BETHESDA"'));
 
+  // Re-exporting an already broken HTML value must produce a clean single-line b64: value (no double escaping)
+  const htmlWithEmojiAndAccents =
+    '<p style="margin:0 0 12px 0;">Dr Sébastien — Indisponible ({{statut}})</p>\n<table cellpadding="0" border="0"><tr><td>📍 42 chemin Cachalot – Pierrefonds 📞 0262 96 61 61 🗓️</td></tr></table>';
+  assert.equal(decodeTemplateBase64Utf8(encodeTemplateBase64Utf8(htmlWithEmojiAndAccents)), htmlWithEmojiAndAccents);
+
+  const envExport = formatOutlookConfigToEnvLines({
+    ...DEFAULT_OUTLOOK_OOO_CONFIG,
+    enabled: true,
+    deliveryMode: 'powerautomate',
+    triggers: ['holiday', 'off_hours', 'busy'],
+    template: htmlWithEmojiAndAccents,
+  });
+
+  const match = envExport.match(/^OUTLOOK_OOO_TEMPLATE="([^"]+)"$/m);
+  assert.ok(match, 'OUTLOOK_OOO_TEMPLATE should be exported on a single line');
+  assert.ok(match[1].startsWith('b64:'), 'HTML templates should export with b64: prefix');
+  assert.equal(match[1].includes('\\"'), false);
+  assert.equal(match[1].includes('\n'), false);
+
+  // Round-trip both with and without outer quotes (simulating Vercel UI paste)
+  const resolvedWithQuotes = resolveOutlookOooConfigFromEnv({
+    OUTLOOK_OOO_TEMPLATE: `"${match[1]}"`,
+  });
+  const resolvedWithoutQuotes = resolveOutlookOooConfigFromEnv({
+    OUTLOOK_OOO_TEMPLATE: match[1],
+  });
+  assert.equal(resolvedWithQuotes.template, htmlWithEmojiAndAccents);
+  assert.equal(resolvedWithoutQuotes.template, htmlWithEmojiAndAccents);
+
+  // Exporting the already-corrupted Vercel value should also repair and encode cleanly as b64:
+  const reExported = formatOutlookConfigToEnvLines({
+    ...DEFAULT_OUTLOOK_OOO_CONFIG,
+    template: brokenVercelValue,
+  });
+  const reMatch = reExported.match(/^OUTLOOK_OOO_TEMPLATE="([^"]+)"$/m);
+  assert.ok(reMatch && reMatch[1].startsWith('b64:'));
+  assert.equal(resolveOutlookOooConfigFromEnv({ OUTLOOK_OOO_TEMPLATE: reMatch[1] }).template, repaired);
+});
