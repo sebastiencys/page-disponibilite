@@ -2114,5 +2114,92 @@ test('getCalendarDirectiveItems extracts fromCalendar directives chronologically
   ]);
 });
 
+test('timed meeting ending outside working hours or spilling onto a closed day shows next work start (Reprise)', () => {
+  const tz = 'Indian/Reunion';
+  const scheduleTueFri: ScheduleConfig = {
+    timezone: tz,
+    days: {
+      0: { enabled: false, start: '08:30', end: '17:30' },
+      1: { enabled: false, start: '08:30', end: '17:30' },
+      2: { enabled: true, start: '08:30', end: '17:30' },
+      3: { enabled: true, start: '08:30', end: '17:30' },
+      4: { enabled: true, start: '08:30', end: '17:30' },
+      5: { enabled: true, start: '08:30', end: '17:30' },
+      6: { enabled: false, start: '08:30', end: '17:30' },
+    },
+    lunchBreak: { enabled: true, start: '12:30', end: '13:30', label: 'Pause déjeuner' },
+    bufferMinutes: 0,
+  };
 
+  // Exact user scenario: Sunday 20/12 at 18:03, timed RDV until 23:00, Monday closed -> Tuesday 22/12 08:30
+  const sunNow = createDateInTimezone('2026-12-20', '18:03', tz);
+  const sunLateEvent: CalendarEvent[] = [
+    {
+      id: 'sun-late',
+      title: 'RDV simulé',
+      start: createDateInTimezone('2026-12-20', '08:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-20', '23:00', tz).toISOString(),
+      isAllDay: false,
+      isBusy: true,
+    },
+  ];
+  const sunResult = calculateAvailability(sunNow, scheduleTueFri, sunLateEvent, undefined, tz, 'fr');
+  assert.equal(sunResult.status, 'BUSY');
+  assert.equal(sunResult.subtitle, 'Reprise mardi 22/12 à 08h30');
+  assert.equal(sunResult.nextFreeTime, 'mardi 22/12 à 08h30');
+  assert.equal(
+    sunResult.nextChangeDate?.toISOString(),
+    createDateInTimezone('2026-12-22', '08:30', tz).toISOString()
+  );
 
+  // English localization matches
+  const sunResultEn = calculateAvailability(sunNow, scheduleTueFri, sunLateEvent, undefined, tz, 'en');
+  assert.equal(sunResultEn.subtitle, 'Back Tuesday 12/22 at 08:30');
+
+  // Working day meeting ending at or after daySchedule.end (17:30) also jumps to next working start
+  const friNow = createDateInTimezone('2026-12-18', '16:30', tz);
+  const friLateEvent: CalendarEvent[] = [
+    {
+      id: 'fri-end',
+      title: 'Réunion tardive',
+      start: createDateInTimezone('2026-12-18', '16:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-18', '18:00', tz).toISOString(),
+      isAllDay: false,
+      isBusy: true,
+    },
+  ];
+  const friResult = calculateAvailability(friNow, scheduleTueFri, friLateEvent, undefined, tz, 'fr');
+  assert.equal(friResult.status, 'BUSY');
+  assert.equal(friResult.subtitle, 'Reprise mardi 22/12 à 08h30');
+
+  // Overnight meeting spilling onto closed Monday morning skips Monday
+  const overnightEvent: CalendarEvent[] = [
+    {
+      id: 'sun-overnight',
+      title: 'Garde',
+      start: createDateInTimezone('2026-12-20', '17:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-21', '09:00', tz).toISOString(),
+      isAllDay: false,
+      isBusy: true,
+    },
+  ];
+  const overnightResult = calculateAvailability(sunNow, scheduleTueFri, overnightEvent, undefined, tz, 'fr');
+  assert.equal(overnightResult.status, 'BUSY');
+  assert.equal(overnightResult.subtitle, 'Reprise mardi 22/12 à 08h30');
+
+  // Normal daytime meeting ending before work end still shows "Libre à 11h00"
+  const tueMorning = createDateInTimezone('2026-12-22', '10:15', tz);
+  const tueNormalEvent: CalendarEvent[] = [
+    {
+      id: 'tue-normal',
+      title: 'Point',
+      start: createDateInTimezone('2026-12-22', '10:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-22', '11:00', tz).toISOString(),
+      isAllDay: false,
+      isBusy: true,
+    },
+  ];
+  const tueResult = calculateAvailability(tueMorning, scheduleTueFri, tueNormalEvent, undefined, tz, 'fr');
+  assert.equal(tueResult.status, 'BUSY');
+  assert.equal(tueResult.subtitle, 'Libre à 11h00');
+});

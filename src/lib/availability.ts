@@ -2194,8 +2194,30 @@ export function calculateAvailability(
       }
     }
 
-    if (currentEvent.isAllDay) {
-      const nextStart = getNextWorkStart(freeTime, effectiveSchedule, timeZone, [], sortedEvents, resolvedLang);
+    const todayDateStrForBusy = `${zoned.year}-${String(zoned.month).padStart(2, '0')}-${String(zoned.day).padStart(2, '0')}`;
+    const freeZoned = getZonedDateParts(freeTime, timeZone);
+    const freeDateStr = `${freeZoned.year}-${String(freeZoned.month).padStart(2, '0')}-${String(freeZoned.day).padStart(2, '0')}`;
+    const freeDaySchedule = getEffectiveDaySchedule(freeDateStr, effectiveSchedule);
+    const freeMinutes = freeZoned.hour * 60 + freeZoned.minute;
+    const freeStartMin = parseTimeToMinutes(freeDaySchedule.start?.trim() || '09:00');
+    const freeEndMin = parseTimeToMinutes(freeDaySchedule.end?.trim() || '18:00');
+    const freeIsOutsideWorkHours =
+      freeEndMin > freeStartMin
+        ? freeMinutes < freeStartMin || freeMinutes >= freeEndMin
+        : false;
+    const freeSpansPastTodayIntoClosedDay =
+      freeDateStr !== todayDateStrForBusy &&
+      (!freeDaySchedule.enabled || Boolean(getClosureForDate(freeDateStr, effectiveSchedule)));
+
+    if (currentEvent.isAllDay || freeIsOutsideWorkHours || freeSpansPastTodayIntoClosedDay) {
+      const nextStart = getNextWorkStart(
+        currentEvent.isAllDay ? freeTime : now,
+        effectiveSchedule,
+        timeZone,
+        [],
+        sortedEvents,
+        resolvedLang
+      );
       return {
         status: 'BUSY',
         state: 'busy',
