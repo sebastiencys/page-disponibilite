@@ -472,15 +472,13 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                 Pilotage direct depuis votre agenda (sans éditer le .env)
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Créez un événement avec{' '}
-                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Travail]</code>{' '}
-                ou{' '}
-                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Ouvert]</code>{' '}
-                (ex. <code className="font-mono">[Travail 08:30-17:30]</code> ou journée entière) pour ouvrir un jour habituellement off, et{' '}
-                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Congés]</code>{' '}
-                /{' '}
-                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">[Off]</code>{' '}
-                pour poser un jour d’absence. Vos réunions réelles restent toujours prioritaires au 1er plan.
+                Utilisez un <strong>libellé seul</strong> (<code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">Travail</code>,{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">Off</code>,{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">Congés</code>,{' '}
+                <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">Férié</code>) ou <strong>entre crochets</strong> avec précision/horaires (ex.{' '}
+                <code className="font-mono">[Travail 08:30-17:30]</code>,{' '}
+                <code className="font-mono">[Off] RTT</code>,{' '}
+                <code className="font-mono">[Congés] Formation</code>). Liste complète dans <strong>Guide &amp; Astuces</strong>. Vos réunions réelles restent toujours prioritaires au 1er plan.
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                 Important : les balises texte nécessitent un flux iCal avec titres visibles (Google : <strong>Adresse secrète au format iCal</strong> ; Outlook/M365 : <strong>« Peut afficher les titres et les emplacements »</strong> ou <strong>« tous les détails »</strong>). Si votre organisation masque les titres (« Disponible/Occupé » uniquement), vous pouvez utiliser côté Outlook les statuts <strong>« Travaille ailleurs »</strong> (jour normalement off) et <strong>« Absent(e) du bureau »</strong> (jour de congé).

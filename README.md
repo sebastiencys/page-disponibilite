@@ -109,21 +109,23 @@ Définissez vos plages de travail, votre fuseau de repli et votre pause déjeune
 5. **Disponible & Reprise intelligente** : Sinon, le badge passe au vert (**Disponible**). Lorsqu'un événement toute la journée ou une plage hors horaires bloque la reprise, l'indication **Reprise …** saute automatiquement les jours fériés/congés, les jours off et les journées entièrement occupées pour afficher le vrai moment de disponibilité suivante (en incluant les éventuels jours d'ouverture exceptionnelle).
 
 #### Pilotage direct des jours exceptionnels depuis votre agenda (sans éditer `.env`) :
-Vous pouvez déclarer des journées travaillées exceptionnelles ou des congés directement en créant un événement dans votre agenda synchronisé (Google Calendar, Outlook, Apple Calendar — y compris en événement récurrent), sans toucher aux variables d'environnement :
+Vous pouvez déclarer des journées travaillées exceptionnelles, des congés ou des jours fériés directement en créant un événement dans votre agenda synchronisé (Google Calendar, Outlook, Apple Calendar — y compris en événement récurrent), sans toucher aux variables d'environnement.
 
-- **Travail / ouverture exceptionnelle** (ex. travailler exceptionnellement un lundi habituellement off) :
-  - Titres reconnus *(insensible à la casse et aux accents)* : `[Travail]`, `[Ouvert]`, `[Travail exceptionnel]`, `[Ouverture exceptionnelle]`, `[Jour travaillé]`, `[Open]`, `[Work]`, `[DispoLive: Travail]`, `[DispoLive: Ouvert]`, `DispoLive: Travail`, `DispoLive: Ouvert`, `#DispoLive-Travail`, `#DispoLive-Ouvert`.
-  - **Événement horaire** (ex. `08:30 → 17:30`) : ouvre précisément cette plage horaire pour la date concernée.
-  - **Événement journée entière** : active la journée avec vos horaires habituels.
-  - 💡 **Astuce** : placez cet événement en statut **« Libre / Disponible »** dans votre agenda afin de ne pas bloquer votre prise de rendez-vous (le statut « Occupé » reste également reconnu). Vos vraies réunions planifiées ce jour-là gardent toujours la priorité au 1er plan et incrémentent seules le compteur de RDV.
-- **Congé / fermeture / jour férié exceptionnel** :
-  - Titres reconnus en **journée entière** *(ou événement ≥ 6 h)* : `[Congés]`, `[Congé]`, `[Off]`, `[Repos]`, `[Fermé]`, `[Fermeture]`, `[Vacances]`, `[Férié]`, `[Jour férié]`, `[Closed]`, `[Holiday]`, `[Vacation]`, `[DispoLive: Congés]`, `[DispoLive: Off]`, `[DispoLive: Fermé]`, `[DispoLive: Repos]`, `[DispoLive: Férié]`, `DispoLive: Off`, `#DispoLive-Off`, `#DispoLive-Conges`.
-  - Passe la journée en statut **`HOLIDAY`** (*En congés* ou *Jour férié*) sans compter comme un RDV. *(Un simple événement journée entière « Occupé » sans balise fonctionne aussi en affichant « En réunion / Occupé » jusqu'à la reprise.)*
-  - Si un événement `[Off]` / `[Congés]` dure **moins de 6 h** (ex. `14:00 → 16:00`), seule cette plage est bloquée en mode **Occupé** sans fermer le reste de la journée.
-- **Libellés optionnels, journée entière & confidentialité** :
-  - Seules ces balises explicites (`[...]`, `DispoLive: ...`, `#DispoLive-...`) sont interprétées : des titres ordinaires comme *« Réunion de travail »* ou *« Congés Jean »* ne déclenchent rien et leurs titres ne sont jamais exposés.
-  - **Balise seule** (ex. `[Travail]`, `[Off]`) : seule la date est affichée sur la page publique (sans libellé par défaut, et sans plage horaire lorsqu'il s'agit d'une journée entière).
-  - **Balise accompagnée d'un texte** (ex. `[Travail] Permanence`, `[Off] Pont de mai`, `[Férié] Saint-Éloi`) : le texte ajouté après la balise est affiché comme libellé public.
+**3 syntaxes acceptées** *(insensibles à la casse et aux accents)* :
+1. **Libellé seul** (`^Libellé$`) — ex. `Off`, `Congés`, `Férié`, `Travail`, `Ouvert` *(aucun autre mot dans le titre)*.
+2. **Entre crochets**, seul ou suivi d'un texte / horaire — ex. `[Off]`, `[Off] RTT`, `[Congés] Formation`, `[Férié] Saint-Éloi`, `[Travail] Permanence`, `[Travail 08:30-17:30]`.
+3. **Préfixe explicite** — `DispoLive: <Libellé>` ou `#DispoLive-<Libellé>` (ex. `DispoLive: Travail`, `#DispoLive-Off`, `#DispoLive-Conges`).
+
+| Catégorie | Effet sur le statut | Libellés reconnus (FR / EN) | Exemples |
+| :--- | :--- | :--- | :--- |
+| **Jour travaillé / ouverture exceptionnelle** | Active un jour habituellement off (`openings`) selon l'horaire de l'événement (ou horaires habituels si journée entière). **Astuce** : réglez l'événement en **« Libre / Disponible »** pour ne pas bloquer vos créneaux. | `Travail`, `Travail exceptionnel`, `Jour travaillé`, `Ouvert`, `Ouverture`, `Ouverture exceptionnelle`, `Work`, `Open` | `Travail`, `[Travail]`, `[Ouvert] Permanence`, `[Travail 08:30-17:30]`, `#DispoLive-Ouvert` |
+| **Congé / absence / fermeture** | **Journée entière ou ≥ 6 h** : passe en **`HOLIDAY`** (*En congés*), sans incrémenter le compteur de RDV. **< 6 h** (ex. `14:00 → 16:00`) : bloque uniquement cette plage en **Occupé**. | `Congé`, `Congés`, `Off`, `Repos`, `Vacance`, `Vacances`, `Fermé`, `Fermeture`, `Closed`, `Vacation` | `Off`, `Congés`, `[Off]`, `[Off] RTT`, `[Congés] Vacances famille`, `[Congés] Formation`, `#DispoLive-Off` |
+| **Jour férié** | **Journée entière ou ≥ 6 h** : passe en **`HOLIDAY`** (*Jour férié*), sauté dans le calcul de `Reprise …`. **< 6 h** : bloque uniquement cette plage en **Occupé**. | `Férié`, `Jour férié`, `Holiday` | `Férié`, `[Férié]`, `[Férié] Saint-Éloi`, `[Jour férié]` |
+
+> **Confidentialité & note sur `Formation` :**
+> - Un titre ordinaire contenant plusieurs mots **sans crochets** (ex. *« Réunion de travail »*, *« Congés Jean »*, *« Offboarding client »*) **ne déclenche rien** et reste strictement anonyme.
+> - **`Formation`** seul est volontairement traité comme un **RDV occupé** normal (comptabilisé dans le nombre de RDV du jour). Pour le marquer comme jour hors travail / indisponibilité, utilisez **`[Off] Formation`** ou **`[Congés] Formation`**.
+> - **Balise seule** (ex. `Off`, `[Travail]`) : seule la date est affichée publiquement (sans libellé par défaut ni plage horaire si journée entière). **Avec texte ajouté** (ex. `[Travail] Permanence`, `[Off] Pont`) : le texte devient le libellé affiché.
 
 ---
 

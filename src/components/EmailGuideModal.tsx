@@ -97,11 +97,16 @@ export const EmailGuideModal: React.FC = () => {
               <span>Travailler un jour normalement off</span>
             </div>
             <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
-              Créez un événement titré{' '}
-              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">[Travail]</code>{' '}
-              ou{' '}
-              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">[Ouvert]</code>{' '}
-              (ex. <code className="font-mono">08:30 → 17:30</code>, ou journée entière pour vos horaires habituels).
+              Libellé <strong>seul</strong> (ex.{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">Travail</code>
+              ) ou <strong>entre crochets</strong> avec texte/horaires (ex.{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">[Travail] Permanence</code>
+              ,{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">[Travail 08:30-17:30]</code>
+              ).
+            </p>
+            <p className="text-[11px] text-emerald-900/85 dark:text-emerald-200/85 leading-relaxed">
+              <strong>Mots reconnus :</strong> <code className="font-mono">Travail</code>, <code className="font-mono">Travail exceptionnel</code>, <code className="font-mono">Jour travaillé</code>, <code className="font-mono">Ouvert</code>, <code className="font-mono">Ouverture</code>, <code className="font-mono">Ouverture exceptionnelle</code>, <code className="font-mono">Work</code>, <code className="font-mono">Open</code>.
             </p>
             <ul className="space-y-1 text-[11px] text-emerald-900/85 dark:text-emerald-200/85 list-disc list-inside">
               <li>
@@ -120,11 +125,20 @@ export const EmailGuideModal: React.FC = () => {
               <span>Poser un congé ou jour férié</span>
             </div>
             <p className="text-xs text-violet-900/90 dark:text-violet-200/90 leading-relaxed">
-              Créez un événement journée entière (ou ≥ 6 h) titré{' '}
-              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Congés]</code>,{' '}
-              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Off]</code>{' '}
-              ou{' '}
-              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Férié]</code>.
+              En journée entière (ou ≥ 6 h), libellé <strong>seul</strong> (ex.{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">Off</code>
+              ,{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">Férié</code>
+              ) ou <strong>entre crochets</strong> (ex.{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Congés] Formation</code>
+              ,{' '}
+              <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800">[Férié] Saint-Éloi</code>
+              ).
+            </p>
+            <p className="text-[11px] text-violet-900/85 dark:text-violet-200/85 leading-relaxed">
+              <strong>Congés / absences :</strong> <code className="font-mono">Off</code>, <code className="font-mono">Congé</code>, <code className="font-mono">Congés</code>, <code className="font-mono">Repos</code>, <code className="font-mono">Vacance</code>, <code className="font-mono">Vacances</code>, <code className="font-mono">Fermé</code>, <code className="font-mono">Fermeture</code>, <code className="font-mono">Closed</code>, <code className="font-mono">Vacation</code>.
+              <br />
+              <strong>Jours fériés :</strong> <code className="font-mono">Férié</code>, <code className="font-mono">Jour férié</code>, <code className="font-mono">Holiday</code>.
             </p>
             <ul className="space-y-1 text-[11px] text-violet-900/85 dark:text-violet-200/85 list-disc list-inside">
               <li>
@@ -140,10 +154,10 @@ export const EmailGuideModal: React.FC = () => {
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
           <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
             <FlaskConical className="w-4 h-4 text-amber-500 shrink-0" />
-            <span>Libellé optionnel, confidentialité &amp; Simulateur</span>
+            <span>Syntaxes, libellés optionnels &amp; confidentialité</span>
           </div>
           <p className="leading-relaxed">
-            Seules les balises explicites (<code className="font-mono">[Travail]</code>, <code className="font-mono">[DispoLive: Off]</code>, <code className="font-mono">#DispoLive-Travail</code>…) sont reconnues : la balise seule n&apos;affiche que la date (sans libellé par défaut, ni heure si journée entière), et tout texte ajouté après la balise (ex. <code className="font-mono">[Travail] Permanence</code> ou <code className="font-mono">[Off] Pont</code>) devient le libellé affiché. Les rendez-vous ordinaires restent strictement anonymes. Pour des règles permanentes côté serveur, utilisez{' '}
+            Insensible à la casse et aux accents. 3 formes fonctionnent : le <strong>mot seul</strong> (ex. <code className="font-mono">Off</code>, <code className="font-mono">Travail</code>), les <strong>crochets</strong> avec ou sans texte ajouté (ex. <code className="font-mono">[Off] Pont</code>, <code className="font-mono">[Travail] Permanence</code>), ou les préfixes <code className="font-mono">DispoLive: ...</code> / <code className="font-mono">#DispoLive-...</code>. La balise seule n&apos;affiche que la date ; le texte ajouté après devient le libellé affiché. Les titres ordinaires multi-mots sans crochets (ex. <em>« Réunion de travail »</em>, <em>« Congés Jean »</em>) sont ignorés et restent anonymes. Note : <code className="font-mono">Formation</code> seul reste compté comme un RDV occupé — utilisez <code className="font-mono">[Off] Formation</code> ou <code className="font-mono">[Congés] Formation</code> pour le classer en absence. Pour des règles permanentes côté serveur, utilisez{' '}
             <code className="font-mono font-semibold">SCHEDULE_OPENINGS</code> / <code className="font-mono font-semibold">SCHEDULE_CLOSURES</code> dans <code className="font-mono">.env</code>, ou testez dans le <strong>Bac à sable du Simulateur</strong>.
           </p>
         </div>

@@ -1471,6 +1471,14 @@ export function parseCalendarScheduleDirective(title: string): CalendarDirective
     }
   }
 
+  // 3. Exact standalone keyword title (^Libellé$, e.g. "Off", "Congés", "Férié", "Travail", "Ouvert")
+  const standaloneMatch = nfcTitle.match(
+    /^(?:ouverture(?:\s+exceptionnelle)?|ouvert|open|travail(?:\s+exceptionnel)?|jour\s+travaill[eé]|work|jour\s+f[eé]ri[eé]|f[eé]ri[eé]|holiday|cong[eé]s?|off|repos|fermeture|ferm[eé]|vacances?|vacation|closed)$/i
+  );
+  if (standaloneMatch) {
+    return matchDirectiveKeyword(standaloneMatch[0]);
+  }
+
   return null;
 }
 

@@ -1482,11 +1482,32 @@ test('parseCalendarScheduleDirective matches explicit tags cleanly, preserves op
     label: 'Saint-Éloi',
   });
 
+  // Exact standalone labels (^Libellé$) match without brackets
+  assert.deepEqual(parseCalendarScheduleDirective('Off'), {
+    kind: 'closure',
+    type: 'vacation',
+  });
+  assert.deepEqual(parseCalendarScheduleDirective('Congés'), {
+    kind: 'closure',
+    type: 'vacation',
+  });
+  assert.deepEqual(parseCalendarScheduleDirective('Férié'), {
+    kind: 'closure',
+    type: 'holiday',
+  });
+  assert.deepEqual(parseCalendarScheduleDirective('Travail'), {
+    kind: 'opening',
+  });
+  assert.deepEqual(parseCalendarScheduleDirective('Ouvert'), {
+    kind: 'opening',
+  });
+
   // Ordinary event titles must never false-positive
   assert.equal(parseCalendarScheduleDirective('Réunion de travail'), null);
   assert.equal(parseCalendarScheduleDirective('Congés Jean'), null);
   assert.equal(parseCalendarScheduleDirective('Offboarding client'), null);
   assert.equal(parseCalendarScheduleDirective('Point [Projet] travail'), null);
+  assert.equal(parseCalendarScheduleDirective('Formation'), null);
 });
 
 test('applyCalendarScheduleDirectives supports [Travail] (free/busy, modal hours) and [Congés]/[Off] directly from agenda with 1st-priority meetings', () => {
