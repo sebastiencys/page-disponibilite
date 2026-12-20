@@ -693,14 +693,20 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
                       key={idx}
                       className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100/60 dark:hover:bg-slate-800 transition-colors"
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
-                        <div>
+                        <div className="min-w-0">
                           <span className="text-xs font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
                             {slot.startStr} - {slot.endStr}
                           </span>
                           <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span>{isEn ? 'Reserved slot' : 'Créneau réservé'}</span>
+                            <span className={slot.raw.isCustomLabel ? 'font-medium text-slate-700 dark:text-slate-200 break-words' : undefined}>
+                              {slot.raw.isCustomLabel
+                                ? slot.raw.label
+                                : isEn
+                                ? 'Reserved slot'
+                                : 'Créneau réservé'}
+                            </span>
                             {slot.raw.calendarLabel && (
                               <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70 font-semibold text-[10px]">
                                 {slot.raw.calendarLabel}

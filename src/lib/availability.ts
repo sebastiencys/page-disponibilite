@@ -294,7 +294,8 @@ export interface AvailabilityResult {
 export interface AnonymizedSlot {
   start: string; // ISO string
   end: string;   // ISO string
-  label: string; // "Créneau réservé"
+  label: string; // "Créneau réservé" (or opt-in public tag label e.g. "Formation : Expert médical")
+  isCustomLabel?: boolean; // True when label comes from an explicit opt-in bracket tag (e.g. [Formation], [RDV])
   calendarLabel?: string; // Optional merged label(s) e.g. "Pro" or "Pro • Perso"
   calendarLabels?: string[];
 }
@@ -1482,6 +1483,98 @@ export function parseCalendarScheduleDirective(title: string): CalendarDirective
   return null;
 }
 
+const PUBLIC_BUSY_TAG_DEFS: Array<{ pattern: RegExp; display: string }> = [
+  { pattern: /^formation$/i, display: 'Formation' },
+  { pattern: /^(?:rdv|rendez[- ]vous)$/i, display: 'RDV' },
+  { pattern: /^r[eé]union$/i, display: 'Réunion' },
+  { pattern: /^meeting$/i, display: 'Meeting' },
+  { pattern: /^consultation$/i, display: 'Consultation' },
+  { pattern: /^atelier$/i, display: 'Atelier' },
+  { pattern: /^s[eé]minaire$/i, display: 'Séminaire' },
+  { pattern: /^congr[eè]s$/i, display: 'Congrès' },
+  { pattern: /^colloque$/i, display: 'Colloque' },
+  { pattern: /^cours$/i, display: 'Cours' },
+  { pattern: /^garde$/i, display: 'Garde' },
+  { pattern: /^astreinte$/i, display: 'Astreinte' },
+  { pattern: /^d[eé]placement$/i, display: 'Déplacement' },
+  { pattern: /^visite$/i, display: 'Visite' },
+  { pattern: /^[eé]v[eé]nement$/i, display: 'Événement' },
+  { pattern: /^event$/i, display: 'Event' },
+  // Meta tags: strip the tag itself and display only the accompanying text
+  { pattern: /^(?:public|afficher|show|dispolive)$/i, display: '' },
+];
+
+const MAX_PUBLIC_BUSY_LABEL_LEN = 80;
+
+function matchPublicBusyTagInside(rawInside: string): { display: string; inlineDetail: string } | null {
+  const clean = rawInside.normalize('NFC').trim();
+  if (!clean) return null;
+  const splitMatch = clean.match(/^([a-zÀ-ÿ]+(?:[- ][a-zÀ-ÿ]+)?)(?:$|[\s:\-–—/|]+(.*)$)/i);
+  if (!splitMatch) return null;
+  const keyword = splitMatch[1].trim();
+  const inlineDetail = cleanDirectiveLabelText(splitMatch[2] || '');
+  for (const def of PUBLIC_BUSY_TAG_DEFS) {
+    if (def.pattern.test(keyword)) {
+      return { display: def.display, inlineDetail };
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts an opt-in public label from a busy calendar event title ONLY when explicitly
+ * tagged with an allowed bracket marker (e.g. `[Formation] Expert médical`, `[RDV] RDV famille`,
+ * `[Public] Réunion direction`). Plain untagged titles (e.g. `RDV famille`, `Formation Expert`)
+ * and unknown bracket tags (e.g. `[Confidentiel] Patient X`) return `undefined` to preserve privacy.
+ */
+export function parseBusyEventPublicLabel(title: string): string | undefined {
+  if (typeof title !== 'string' || !title.trim()) return undefined;
+  if (parseCalendarScheduleDirective(title) !== null) return undefined;
+
+  const nfcTitle = title.normalize('NFC').trim();
+  const bracketMatches = nfcTitle.matchAll(/\[([^\]]+)\]/g);
+  for (const m of bracketMatches) {
+    const matched = matchPublicBusyTagInside(m[1]);
+    if (!matched) continue;
+
+    const idx = m.index ?? 0;
+    const outsideRaw = `${nfcTitle.slice(0, idx)} ${nfcTitle.slice(idx + m[0].length)}`;
+    const outsideClean = cleanDirectiveLabelText(outsideRaw);
+    const detail = [matched.inlineDetail, outsideClean].filter(Boolean).join(' — ');
+
+    let label: string;
+    if (!matched.display) {
+      if (!detail) return undefined;
+      label = detail;
+    } else if (!detail) {
+      label = matched.display;
+    } else {
+      const normDisplay = matched.display
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const normDetail = detail
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const alreadyPrefixed =
+        normDetail === normDisplay ||
+        normDetail.startsWith(`${normDisplay} `) ||
+        normDetail.startsWith(`${normDisplay}:`) ||
+        normDetail.startsWith(`${normDisplay}-`);
+      label = alreadyPrefixed ? detail : `${matched.display} : ${detail}`;
+    }
+
+    const capped =
+      label.length > MAX_PUBLIC_BUSY_LABEL_LEN
+        ? `${label.slice(0, MAX_PUBLIC_BUSY_LABEL_LEN - 1).trimEnd()}…`
+        : label;
+    return capped || undefined;
+  }
+
+  return undefined;
+}
+
 export interface AppliedCalendarDirectivesResult {
   schedule: ScheduleConfig;
   events: CalendarEvent[];
@@ -2178,15 +2271,29 @@ export function calculateAvailability(
           .filter((lbl): lbl is string => Boolean(lbl))
       )
     );
+    const activePublicLabels = Array.from(
+      new Set(
+        activeEvents
+          .map(e => parseBusyEventPublicLabel(e.title))
+          .filter((lbl): lbl is string => Boolean(lbl))
+      )
+    );
     const activeCalendarLabel = activeLabels.length > 0 ? activeLabels.join(' • ') : undefined;
     const compactMultiLabel =
       activeLabels.length > 2
         ? `${activeLabels.slice(0, 2).join(' • ')} +${activeLabels.length - 2}`
         : activeCalendarLabel;
+    const activePublicLabel = activePublicLabels.length > 0 ? activePublicLabels.join(' • ') : undefined;
+    const rawTitleLabel = activePublicLabel
+      ? activeCalendarLabel
+        ? `${activePublicLabel} • ${activeCalendarLabel}`
+        : activePublicLabel
+      : compactMultiLabel;
+    const maxTitleLabelLen = activePublicLabel ? 36 : 24;
     const displayLabelForTitle =
-      compactMultiLabel && compactMultiLabel.length > 24
-        ? `${compactMultiLabel.slice(0, 23).trimEnd()}…`
-        : compactMultiLabel;
+      rawTitleLabel && rawTitleLabel.length > maxTitleLabelLen
+        ? `${rawTitleLabel.slice(0, maxTitleLabelLen - 1).trimEnd()}…`
+        : rawTitleLabel;
     const busyBaseTitle = isEn ? 'In a meeting / Busy' : 'En réunion / Occupé';
     const busyTitle = displayLabelForTitle
       ? `${busyBaseTitle} (${displayLabelForTitle})`
@@ -2445,13 +2552,14 @@ export function getAnonymizedUpcomingSlots(
       const startMs = Math.max(new Date(evt.start).getTime(), fromMs);
       const endMs = new Date(evt.end).getTime();
       const calendarLabel = evt.calendarLabel?.trim() || undefined;
-      return { startMs, endMs, calendarLabel };
+      const publicLabel = parseBusyEventPublicLabel(evt.title);
+      return { startMs, endMs, calendarLabel, publicLabel };
     })
     .sort((a, b) => a.startMs - b.startMs);
 
   if (validEvents.length === 0) return [];
 
-  const merged: { startMs: number; endMs: number; calendarLabels: string[] }[] = [];
+  const merged: { startMs: number; endMs: number; calendarLabels: string[]; publicLabels: string[] }[] = [];
   for (const slot of validEvents) {
     const last = merged[merged.length - 1];
     if (last && slot.startMs <= last.endMs) {
@@ -2459,28 +2567,36 @@ export function getAnonymizedUpcomingSlots(
       if (slot.calendarLabel && !last.calendarLabels.includes(slot.calendarLabel)) {
         last.calendarLabels.push(slot.calendarLabel);
       }
+      if (slot.publicLabel && !last.publicLabels.includes(slot.publicLabel)) {
+        last.publicLabels.push(slot.publicLabel);
+      }
     } else {
       merged.push({
         startMs: slot.startMs,
         endMs: slot.endMs,
         calendarLabels: slot.calendarLabel ? [slot.calendarLabel] : [],
+        publicLabels: slot.publicLabel ? [slot.publicLabel] : [],
       });
     }
   }
 
   const slotLabel = lang === 'en' ? 'Reserved slot' : 'Créneau réservé';
 
-  return merged.slice(0, maxSlots).map(slot => ({
-    start: new Date(slot.startMs).toISOString(),
-    end: new Date(slot.endMs).toISOString(),
-    label: slotLabel,
-    ...(slot.calendarLabels.length > 0
-      ? {
-          calendarLabel: slot.calendarLabels.join(' • '),
-          calendarLabels: slot.calendarLabels,
-        }
-      : {}),
-  }));
+  return merged.slice(0, maxSlots).map(slot => {
+    const hasCustomLabel = slot.publicLabels.length > 0;
+    return {
+      start: new Date(slot.startMs).toISOString(),
+      end: new Date(slot.endMs).toISOString(),
+      label: hasCustomLabel ? slot.publicLabels.join(' • ') : slotLabel,
+      ...(hasCustomLabel ? { isCustomLabel: true } : {}),
+      ...(slot.calendarLabels.length > 0
+        ? {
+            calendarLabel: slot.calendarLabels.join(' • '),
+            calendarLabels: slot.calendarLabels,
+          }
+        : {}),
+    };
+  });
 }
 
 function subtractInterval(

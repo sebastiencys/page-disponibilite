@@ -21,6 +21,7 @@ import {
   getEffectiveDaySchedule,
   getUpcomingOpenings,
   parseCalendarScheduleDirective,
+  parseBusyEventPublicLabel,
   applyCalendarScheduleDirectives,
   getCalendarDirectiveItems,
   formatTimeShort,
@@ -2224,3 +2225,74 @@ test('timed meeting ending outside working hours or spilling onto a closed day s
   assert.equal(tueResult.status, 'BUSY');
   assert.equal(tueResult.subtitle, 'Libre à 11h00');
 });
+
+test('parseBusyEventPublicLabel extracts opt-in bracketed RDV labels while keeping untagged titles strictly anonymous', () => {
+  // Opt-in bracketed tags
+  assert.equal(parseBusyEventPublicLabel('[Formation] Expert médical'), 'Formation : Expert médical');
+  assert.equal(parseBusyEventPublicLabel('[Formation] Formation continue'), 'Formation continue');
+  assert.equal(parseBusyEventPublicLabel('[Formation: Expert médical]'), 'Formation : Expert médical');
+  assert.equal(parseBusyEventPublicLabel('[Formation]'), 'Formation');
+  assert.equal(parseBusyEventPublicLabel('[RDV] RDV famille'), 'RDV famille');
+  assert.equal(parseBusyEventPublicLabel('[RDV] Dentiste'), 'RDV : Dentiste');
+  assert.equal(parseBusyEventPublicLabel('[Public] Réunion direction'), 'Réunion direction');
+  assert.equal(parseBusyEventPublicLabel('[Public]'), undefined);
+
+  // Strict privacy: untagged plain titles, unknown tags, and schedule directives return undefined
+  assert.equal(parseBusyEventPublicLabel('RDV famille'), undefined);
+  assert.equal(parseBusyEventPublicLabel('Formation Expert'), undefined);
+  assert.equal(parseBusyEventPublicLabel('Formation'), undefined);
+  assert.equal(parseBusyEventPublicLabel('[Confidentiel] Patient Dupont'), undefined);
+  assert.equal(parseBusyEventPublicLabel('Point [Projet] secret'), undefined);
+  assert.equal(parseBusyEventPublicLabel('[Off] RTT'), undefined);
+  assert.equal(parseBusyEventPublicLabel('[Travail] Permanence'), undefined);
+  assert.equal(parseBusyEventPublicLabel('[DispoLive: Off]'), undefined);
+
+  // Integration in calculateAvailability + getAnonymizedUpcomingSlots
+  const tz = 'Europe/Paris';
+  const now = createDateInTimezone('2026-12-16', '10:30', tz);
+  const events: CalendarEvent[] = [
+    {
+      id: 'opt-in-1',
+      title: '[Formation] Expert médical',
+      start: createDateInTimezone('2026-12-16', '10:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-16', '11:30', tz).toISOString(),
+      isBusy: true,
+    },
+    {
+      id: 'private-overlap',
+      title: 'Patient confidentiel',
+      start: createDateInTimezone('2026-12-16', '11:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-16', '12:00', tz).toISOString(),
+      isBusy: true,
+    },
+    {
+      id: 'untagged-rdv',
+      title: 'RDV famille',
+      start: createDateInTimezone('2026-12-16', '14:00', tz).toISOString(),
+      end: createDateInTimezone('2026-12-16', '15:00', tz).toISOString(),
+      isBusy: true,
+    },
+    {
+      id: 'opt-in-rdv',
+      title: '[RDV] RDV famille',
+      start: createDateInTimezone('2026-12-16', '15:30', tz).toISOString(),
+      end: createDateInTimezone('2026-12-16', '16:30', tz).toISOString(),
+      isBusy: true,
+    },
+  ];
+
+  const avail = calculateAvailability(now, DEFAULT_SCHEDULE, events, undefined, tz, 'fr');
+  assert.equal(avail.status, 'BUSY');
+  assert.equal(avail.title, 'En réunion / Occupé (Formation : Expert médical)');
+
+  const slots = getAnonymizedUpcomingSlots(events, now, 8, DEFAULT_SCHEDULE, tz, 'fr');
+  assert.equal(slots.length, 3);
+  assert.equal(slots[0].label, 'Formation : Expert médical');
+  assert.equal(slots[0].isCustomLabel, true);
+  assert.equal(slots[0].label.includes('Patient'), false);
+  assert.equal(slots[1].label, 'Créneau réservé');
+  assert.equal(slots[1].isCustomLabel, undefined);
+  assert.equal(slots[2].label, 'RDV famille');
+  assert.equal(slots[2].isCustomLabel, true);
+});
+

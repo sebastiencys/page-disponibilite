@@ -6,6 +6,7 @@ import {
   Layers,
   ShieldCheck,
   CalendarCheck2,
+  CalendarClock,
   CalendarOff,
   FlaskConical,
   Lock,
@@ -151,13 +152,30 @@ export const EmailGuideModal: React.FC = () => {
           </div>
         </div>
 
+        <div className="p-3.5 rounded-xl bg-rose-50/60 dark:bg-rose-950/25 border border-rose-200/80 dark:border-rose-800/60 text-xs text-rose-950 dark:text-rose-100 space-y-1.5">
+          <div className="flex items-center gap-2 font-semibold">
+            <CalendarClock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>Afficher un libellé public sur un RDV (optionnel, entre crochets uniquement)</span>
+          </div>
+          <p className="leading-relaxed text-rose-900/90 dark:text-rose-200/90">
+            Pour afficher volontairement un titre sur un créneau occupé (sans le transformer en congé), utilisez un tag entre crochets :{' '}
+            <code className="font-mono font-semibold bg-white/80 dark:bg-slate-900 px-1 py-0.5 rounded">[Formation] Expert médical</code>,{' '}
+            <code className="font-mono font-semibold bg-white/80 dark:bg-slate-900 px-1 py-0.5 rounded">[RDV] RDV famille</code> ou{' '}
+            <code className="font-mono font-semibold bg-white/80 dark:bg-slate-900 px-1 py-0.5 rounded">[Public] Réunion direction</code>.
+            Tags reconnus : <code className="font-mono">Formation</code>, <code className="font-mono">RDV</code>, <code className="font-mono">Rendez-vous</code>, <code className="font-mono">Réunion</code>, <code className="font-mono">Meeting</code>, <code className="font-mono">Consultation</code>, <code className="font-mono">Atelier</code>, <code className="font-mono">Séminaire</code>, <code className="font-mono">Congrès</code>, <code className="font-mono">Colloque</code>, <code className="font-mono">Cours</code>, <code className="font-mono">Garde</code>, <code className="font-mono">Astreinte</code>, <code className="font-mono">Déplacement</code>, <code className="font-mono">Visite</code>, <code className="font-mono">Événement</code>, <code className="font-mono">Event</code>, <code className="font-mono">Public</code>, <code className="font-mono">Afficher</code>.
+          </p>
+          <p className="text-[11px] text-rose-900/80 dark:text-rose-200/80 leading-relaxed">
+            <strong>Confidentialité garantie :</strong> sans crochets (ex. <em>« RDV famille »</em>, <em>« Formation Expert »</em>) ou avec un tag inconnu (ex. <em>« [Confidentiel] M. X »</em>), rien n&apos;est exposé — le créneau reste affiché <strong>Créneau réservé</strong>.
+          </p>
+        </div>
+
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
           <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
             <FlaskConical className="w-4 h-4 text-amber-500 shrink-0" />
             <span>Syntaxes, libellés optionnels &amp; confidentialité</span>
           </div>
           <p className="leading-relaxed">
-            Insensible à la casse et aux accents. 3 formes fonctionnent : le <strong>mot seul</strong> (ex. <code className="font-mono">Off</code>, <code className="font-mono">Travail</code>), les <strong>crochets</strong> avec ou sans texte ajouté (ex. <code className="font-mono">[Off] Pont</code>, <code className="font-mono">[Travail] Permanence</code>), ou les préfixes <code className="font-mono">DispoLive: ...</code> / <code className="font-mono">#DispoLive-...</code>. La balise seule n&apos;affiche que la date ; le texte ajouté après devient le libellé affiché. Les titres ordinaires multi-mots sans crochets (ex. <em>« Réunion de travail »</em>, <em>« Congés Jean »</em>) sont ignorés et restent anonymes. Note : <code className="font-mono">Formation</code> seul reste compté comme un RDV occupé — utilisez <code className="font-mono">[Off] Formation</code> ou <code className="font-mono">[Congés] Formation</code> pour le classer en absence. Pour des règles permanentes côté serveur, utilisez{' '}
+            Insensible à la casse et aux accents. 3 formes fonctionnent : le <strong>mot seul</strong> (ex. <code className="font-mono">Off</code>, <code className="font-mono">Travail</code>), les <strong>crochets</strong> avec ou sans texte ajouté (ex. <code className="font-mono">[Off] Pont</code>, <code className="font-mono">[Travail] Permanence</code>), ou les préfixes <code className="font-mono">DispoLive: ...</code> / <code className="font-mono">#DispoLive-...</code>. La balise seule n&apos;affiche que la date ; le texte ajouté après devient le libellé affiché. Les titres ordinaires multi-mots sans crochets (ex. <em>« Réunion de travail »</em>, <em>« Congés Jean »</em>) sont ignorés et restent anonymes. Note : <code className="font-mono">Formation</code> seul reste compté comme un RDV occupé anonyme — utilisez <code className="font-mono">[Formation] ...</code> pour afficher un titre public ou <code className="font-mono">[Off] Formation</code> / <code className="font-mono">[Congés] Formation</code> pour le classer en absence. Pour des règles permanentes côté serveur, utilisez{' '}
             <code className="font-mono font-semibold">SCHEDULE_OPENINGS</code> / <code className="font-mono font-semibold">SCHEDULE_CLOSURES</code> dans <code className="font-mono">.env</code>, ou testez dans le <strong>Bac à sable du Simulateur</strong>.
           </p>
         </div>

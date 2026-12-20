@@ -478,7 +478,7 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                 <code className="font-mono font-semibold bg-white dark:bg-slate-900 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700">Férié</code>) ou <strong>entre crochets</strong> avec précision/horaires (ex.{' '}
                 <code className="font-mono">[Travail 08:30-17:30]</code>,{' '}
                 <code className="font-mono">[Off] RTT</code>,{' '}
-                <code className="font-mono">[Congés] Formation</code>). Liste complète dans <strong>Guide &amp; Astuces</strong>. Vos réunions réelles restent toujours prioritaires au 1er plan.
+                <code className="font-mono">[Congés] Formation</code>). Pour afficher un titre public sur un RDV occupé : <code className="font-mono">[Formation] Expert médical</code>, <code className="font-mono">[RDV] RDV famille</code> (sans crochets, rien n&apos;est exposé). Liste complète dans <strong>Guide &amp; Astuces</strong>.
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                 Important : les balises texte nécessitent un flux iCal avec titres visibles (Google : <strong>Adresse secrète au format iCal</strong> ; Outlook/M365 : <strong>« Peut afficher les titres et les emplacements »</strong> ou <strong>« tous les détails »</strong>). Si votre organisation masque les titres (« Disponible/Occupé » uniquement), vous pouvez utiliser côté Outlook les statuts <strong>« Travaille ailleurs »</strong> (jour normalement off) et <strong>« Absent(e) du bureau »</strong> (jour de congé).
