@@ -23,6 +23,18 @@ export type OutlookOooTrigger = 'holiday' | 'day_off' | 'off_hours' | 'lunch' | 
 export type OutlookExternalAudience = 'none' | 'contactsOnly' | 'all';
 export type OutlookDeliveryMode = 'graph' | 'powerautomate' | 'imap';
 export type OutlookBusyFilter = 'all' | 'all_day' | 'min_hours';
+export type OutlookEveCutoffMode = 'eve_end' | 'fixed_time' | 'until_return';
+
+export const OUTLOOK_TEMPLATE_MAX_LEN = 32000;
+
+export const OUTLOOK_OOO_TRIGGER_ENV_KEYS: Record<OutlookOooTrigger, string> = {
+  holiday: 'OUTLOOK_OOO_TEMPLATE_HOLIDAY',
+  day_off: 'OUTLOOK_OOO_TEMPLATE_DAY_OFF',
+  off_hours: 'OUTLOOK_OOO_TEMPLATE_OFF_HOURS',
+  lunch: 'OUTLOOK_OOO_TEMPLATE_LUNCH',
+  busy: 'OUTLOOK_OOO_TEMPLATE_BUSY',
+  dnd: 'OUTLOOK_OOO_TEMPLATE_DND',
+};
 
 export interface OutlookOooConfig {
   enabled: boolean;
@@ -30,8 +42,11 @@ export interface OutlookOooConfig {
   triggers: OutlookOooTrigger[];
   busyFilter: OutlookBusyFilter;
   busyMinHours: number;
+  eveCutoffMode?: OutlookEveCutoffMode;
+  eveCutoffTime?: string;
   template: string;
   internalTemplate?: string;
+  triggerTemplates?: Partial<Record<OutlookOooTrigger, string>>;
   externalAudience: OutlookExternalAudience;
   lang?: AppLang;
 }
@@ -106,6 +121,8 @@ export const DEFAULT_OUTLOOK_OOO_CONFIG: OutlookOooConfig = {
   triggers: ['holiday', 'day_off'],
   busyFilter: 'all',
   busyMinHours: 4,
+  eveCutoffMode: 'eve_end',
+  eveCutoffTime: '18:00',
   template: DEFAULT_OUTLOOK_OOO_TEMPLATE_FR,
   externalAudience: 'all',
   lang: 'fr',
@@ -205,6 +222,55 @@ export function normalizeBusyMinHours(raw: unknown): number {
   return Math.min(24, Math.max(0.25, Math.round(num * 4) / 4));
 }
 
+export function normalizeEveCutoffMode(raw: unknown): OutlookEveCutoffMode {
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase();
+    if (clean === 'fixed_time' || clean === 'fixed' || clean === 'time') return 'fixed_time';
+    if (clean === 'until_return' || clean === 'return' || clean === 'none' || clean === 'off') {
+      return 'until_return';
+    }
+    if (clean === 'eve_end' || clean === 'eve' || clean === 'default') return 'eve_end';
+  }
+  return 'eve_end';
+}
+
+export function normalizeEveCutoffTime(raw: unknown): string {
+  if (typeof raw !== 'string') return '18:00';
+  const clean = raw.trim().replace('h', ':').replace('H', ':');
+  const match = clean.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!match) return '18:00';
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+export function normalizeTriggerTemplates(
+  raw: unknown,
+  maxLen: number = OUTLOOK_TEMPLATE_MAX_LEN
+): Partial<Record<OutlookOooTrigger, string>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const result: Partial<Record<OutlookOooTrigger, string>> = {};
+  for (const trigger of VALID_TRIGGERS) {
+    const val = obj[trigger];
+    if (typeof val === 'string') {
+      const trimmed = val.slice(0, maxLen).trim();
+      if (trimmed) {
+        result[trigger] = trimmed;
+      }
+    }
+  }
+  return result;
+}
+
+export function resolveEffectiveTemplateForTrigger(
+  config: OutlookOooConfig,
+  trigger: OutlookOooTrigger | null | undefined
+): string {
+  if (trigger && config.triggerTemplates?.[trigger]?.trim()) {
+    return config.triggerTemplates[trigger] as string;
+  }
+  return config.template;
+}
+
 export function encodeTemplateBase64Utf8(str: string): string {
   const bytes = new TextEncoder().encode(str);
   let binary = '';
@@ -291,11 +357,23 @@ export function resolveOutlookOooConfigFromEnv(
           if (parsed.busyMinHours !== undefined) {
             config.busyMinHours = normalizeBusyMinHours(parsed.busyMinHours);
           }
+          if (parsed.eveCutoffMode !== undefined) {
+            config.eveCutoffMode = normalizeEveCutoffMode(parsed.eveCutoffMode);
+          }
+          if (parsed.eveCutoffTime !== undefined) {
+            config.eveCutoffTime = normalizeEveCutoffTime(parsed.eveCutoffTime);
+          }
           if (typeof parsed.template === 'string' && parsed.template.trim()) {
             config.template = parsed.template;
           }
           if (typeof parsed.internalTemplate === 'string' && parsed.internalTemplate.trim()) {
             config.internalTemplate = parsed.internalTemplate;
+          }
+          if (parsed.triggerTemplates !== undefined) {
+            const norm = normalizeTriggerTemplates(parsed.triggerTemplates);
+            if (Object.keys(norm).length > 0) {
+              config.triggerTemplates = norm;
+            }
           }
           if (parsed.externalAudience !== undefined) {
             config.externalAudience = normalizeExternalAudience(parsed.externalAudience);
@@ -328,12 +406,35 @@ export function resolveOutlookOooConfigFromEnv(
       config.busyMinHours = normalizeBusyMinHours(env.OUTLOOK_OOO_BUSY_MIN_HOURS);
     }
 
+    if (env.OUTLOOK_OOO_CUTOFF_MODE?.trim()) {
+      config.eveCutoffMode = normalizeEveCutoffMode(env.OUTLOOK_OOO_CUTOFF_MODE);
+    }
+
+    if (env.OUTLOOK_OOO_CUTOFF_TIME?.trim()) {
+      config.eveCutoffTime = normalizeEveCutoffTime(env.OUTLOOK_OOO_CUTOFF_TIME);
+    }
+
     if (env.OUTLOOK_OOO_TEMPLATE?.trim()) {
       config.template = normalizeEnvOutlookTemplate(env.OUTLOOK_OOO_TEMPLATE);
     }
 
     if (env.OUTLOOK_OOO_INTERNAL_TEMPLATE?.trim()) {
       config.internalTemplate = normalizeEnvOutlookTemplate(env.OUTLOOK_OOO_INTERNAL_TEMPLATE);
+    }
+
+    for (const [trigger, envKey] of Object.entries(OUTLOOK_OOO_TRIGGER_ENV_KEYS) as Array<
+      [OutlookOooTrigger, string]
+    >) {
+      const rawVal = env[envKey]?.trim();
+      if (rawVal) {
+        const normalized = normalizeEnvOutlookTemplate(rawVal);
+        if (normalized) {
+          config.triggerTemplates = {
+            ...(config.triggerTemplates || {}),
+            [trigger]: normalized,
+          };
+        }
+      }
     }
 
     if (env.OUTLOOK_OOO_EXTERNAL_AUDIENCE?.trim()) {
@@ -355,6 +456,12 @@ export function resolveOutlookOooConfigFromEnv(
     if (override.busyMinHours !== undefined) {
       config.busyMinHours = normalizeBusyMinHours(override.busyMinHours);
     }
+    if (override.eveCutoffMode !== undefined) {
+      config.eveCutoffMode = normalizeEveCutoffMode(override.eveCutoffMode);
+    }
+    if (override.eveCutoffTime !== undefined) {
+      config.eveCutoffTime = normalizeEveCutoffTime(override.eveCutoffTime);
+    }
     if (typeof override.template === 'string' && override.template.trim()) {
       config.template = override.template;
     }
@@ -362,6 +469,10 @@ export function resolveOutlookOooConfigFromEnv(
       config.internalTemplate = override.internalTemplate.trim()
         ? override.internalTemplate
         : undefined;
+    }
+    if (override.triggerTemplates !== undefined) {
+      const cleaned = normalizeTriggerTemplates(override.triggerTemplates);
+      config.triggerTemplates = Object.keys(cleaned).length > 0 ? cleaned : undefined;
     }
     if (override.externalAudience !== undefined) {
       config.externalAudience = normalizeExternalAudience(override.externalAudience);
@@ -467,6 +578,64 @@ export function doesBusyMeetingMatchFilter(params: {
   });
 }
 
+export function computeAutoOffCutoffInfo(params: {
+  now: Date;
+  availability: AvailabilityResult;
+  schedule: ScheduleConfig;
+  events: CalendarEvent[];
+  timeZone?: string;
+  trigger: OutlookOooTrigger | null;
+  config: OutlookOooConfig;
+  lang?: AppLang;
+}): { date: Date | null; isoUtc: string | null; text: string | null } {
+  const { now, availability, schedule, events, trigger, config } = params;
+  const lang: AppLang = params.lang || (config.lang === 'en' ? 'en' : 'fr');
+  const mode: OutlookEveCutoffMode = normalizeEveCutoffMode(config.eveCutoffMode);
+
+  if ((trigger !== 'holiday' && trigger !== 'day_off') || mode === 'until_return') {
+    return { date: null, isoUtc: null, text: null };
+  }
+
+  const timeZone = params.timeZone || schedule.timezone || 'Europe/Paris';
+  const nextReturnDate =
+    availability.nextChangeDate && availability.nextChangeDate.getTime() > now.getTime()
+      ? availability.nextChangeDate
+      : getNextWorkStart(now, schedule, timeZone, events).date;
+
+  if (!nextReturnDate || isNaN(nextReturnDate.getTime())) {
+    return { date: null, isoUtc: null, text: null };
+  }
+
+  const returnParts = getZonedDateParts(nextReturnDate, timeZone);
+  const returnDateStr = `${returnParts.year}-${String(returnParts.month).padStart(2, '0')}-${String(returnParts.day).padStart(2, '0')}`;
+  const eveDateStr = addDaysToDateStr(returnDateStr, -1);
+
+  const cutoffTimeStr =
+    mode === 'fixed_time'
+      ? normalizeEveCutoffTime(config.eveCutoffTime)
+      : getEffectiveDaySchedule(eveDateStr, schedule).end?.trim() || '18:00';
+
+  const cutoffDate = createDateInTimezone(eveDateStr, cutoffTimeStr, timeZone);
+  if (isNaN(cutoffDate.getTime())) {
+    return { date: null, isoUtc: null, text: null };
+  }
+
+  const cParts = getZonedDateParts(cutoffDate, timeZone);
+  const dayName = (lang === 'en' ? DAYS_EN : DAYS_FR)[cParts.dayOfWeek];
+  const monthName = (lang === 'en' ? MONTHS_EN : MONTHS_FR)[cParts.month - 1];
+  const timeShort = formatTimeShort(cutoffDate, timeZone, lang);
+  const text =
+    lang === 'en'
+      ? `${dayName}, ${monthName} ${cParts.day} at ${timeShort}`
+      : `${dayName} ${cParts.day} ${monthName} à ${timeShort}`;
+
+  return {
+    date: cutoffDate,
+    isoUtc: cutoffDate.toISOString(),
+    text,
+  };
+}
+
 export function shouldTriggerOutlookOoo(
   availability: AvailabilityResult,
   config: OutlookOooConfig,
@@ -485,24 +654,20 @@ export function shouldTriggerOutlookOoo(
     return { active: false, matchedTrigger: null };
   }
 
-  // Stop activating holiday / day_off auto-reply once the end of the day preceding return has passed
-  // (e.g. Monday off, Tuesday work starts 08:30 -> auto-reply shuts off starting Monday 17:30).
+  // Stop activating holiday / day_off auto-reply based on configured eveCutoffMode
+  // (default 'eve_end': Monday off, Tuesday work starts 08:30 -> shuts off starting Monday 17:30).
   if ((trigger === 'holiday' || trigger === 'day_off') && context) {
-    const timeZone = context.timeZone || context.schedule.timezone || 'Europe/Paris';
-    const nextReturnDate =
-      availability.nextChangeDate && availability.nextChangeDate.getTime() > context.now.getTime()
-        ? availability.nextChangeDate
-        : getNextWorkStart(context.now, context.schedule, timeZone, context.events).date;
-    if (nextReturnDate && !isNaN(nextReturnDate.getTime())) {
-      const returnParts = getZonedDateParts(nextReturnDate, timeZone);
-      const returnDateStr = `${returnParts.year}-${String(returnParts.month).padStart(2, '0')}-${String(returnParts.day).padStart(2, '0')}`;
-      const eveDateStr = addDaysToDateStr(returnDateStr, -1);
-      const eveSchedule = getEffectiveDaySchedule(eveDateStr, context.schedule);
-      const eveEndStr = eveSchedule.end?.trim() || '18:00';
-      const eveCutoff = createDateInTimezone(eveDateStr, eveEndStr, timeZone);
-      if (!isNaN(eveCutoff.getTime()) && context.now.getTime() >= eveCutoff.getTime()) {
-        return { active: false, matchedTrigger: null };
-      }
+    const cutoff = computeAutoOffCutoffInfo({
+      now: context.now,
+      availability,
+      schedule: context.schedule,
+      events: context.events,
+      timeZone: context.timeZone,
+      trigger,
+      config,
+    });
+    if (cutoff.date && context.now.getTime() >= cutoff.date.getTime()) {
+      return { active: false, matchedTrigger: null };
     }
   }
 
@@ -946,6 +1111,8 @@ export function buildGraphAutomaticRepliesPayload(params: {
   renderedInternalText: string;
   renderedHtml: string;
   renderedInternalHtml: string;
+  autoOffAtUtc: string | null;
+  autoOffAtText: string | null;
   variables: OutlookTemplateVariables;
   payload: GraphAutomaticRepliesSetting;
 } {
@@ -969,17 +1136,27 @@ export function buildGraphAutomaticRepliesPayload(params: {
     lang
   );
 
-  const extIsHtml = isHtmlOutlookTemplate(config.template);
-  const intRawTemplate = config.internalTemplate?.trim() ? config.internalTemplate : config.template;
+  const { active, matchedTrigger } = shouldTriggerOutlookOoo(availability, config, {
+    now,
+    schedule,
+    events,
+    timeZone,
+  });
+  const candidateTrigger =
+    matchedTrigger || mapAvailabilityStatusToTrigger(availability.status, availability.isWeekdayDayOff);
+  const extRawTemplate = resolveEffectiveTemplateForTrigger(config, candidateTrigger);
+
+  const extIsHtml = isHtmlOutlookTemplate(extRawTemplate);
+  const intRawTemplate = config.internalTemplate?.trim() ? config.internalTemplate : extRawTemplate;
   const intIsHtml = isHtmlOutlookTemplate(intRawTemplate);
 
   const externalHtml = extIsHtml
     ? wrapEmailBodyIfNeeded(
-        renderOutlookOooTemplate(sanitizeOutlookEmailHtml(config.template), variables, {
+        renderOutlookOooTemplate(sanitizeOutlookEmailHtml(extRawTemplate), variables, {
           escapeHtmlValues: true,
         })
       )
-    : formatReplyMessageHtml(renderOutlookOooTemplate(config.template, variables));
+    : formatReplyMessageHtml(renderOutlookOooTemplate(extRawTemplate, variables));
   const internalHtml = intIsHtml
     ? wrapEmailBodyIfNeeded(
         renderOutlookOooTemplate(sanitizeOutlookEmailHtml(intRawTemplate), variables, {
@@ -990,17 +1167,11 @@ export function buildGraphAutomaticRepliesPayload(params: {
 
   const renderedText = extIsHtml
     ? stripHtmlToPlainText(externalHtml)
-    : renderOutlookOooTemplate(config.template, variables);
+    : renderOutlookOooTemplate(extRawTemplate, variables);
   const renderedInternalText = intIsHtml
     ? stripHtmlToPlainText(internalHtml)
     : renderOutlookOooTemplate(intRawTemplate, variables);
 
-  const { active, matchedTrigger } = shouldTriggerOutlookOoo(availability, config, {
-    now,
-    schedule,
-    events,
-    timeZone,
-  });
   if (!active) {
     return {
       shouldBeActive: false,
@@ -1010,12 +1181,25 @@ export function buildGraphAutomaticRepliesPayload(params: {
       renderedInternalText,
       renderedHtml: externalHtml,
       renderedInternalHtml: internalHtml,
+      autoOffAtUtc: null,
+      autoOffAtText: null,
       variables,
       payload: {
         status: 'disabled',
       },
     };
   }
+
+  const autoOffInfo = computeAutoOffCutoffInfo({
+    now,
+    availability,
+    schedule,
+    events,
+    timeZone,
+    trigger: matchedTrigger,
+    config,
+    lang,
+  });
 
   const endDate =
     availability.nextChangeDate &&
@@ -1032,6 +1216,8 @@ export function buildGraphAutomaticRepliesPayload(params: {
       renderedInternalText,
       renderedHtml: externalHtml,
       renderedInternalHtml: internalHtml,
+      autoOffAtUtc: autoOffInfo.isoUtc,
+      autoOffAtText: autoOffInfo.text,
       variables,
       payload: {
         status: 'scheduled',
@@ -1058,6 +1244,8 @@ export function buildGraphAutomaticRepliesPayload(params: {
     renderedInternalText,
     renderedHtml: externalHtml,
     renderedInternalHtml: internalHtml,
+    autoOffAtUtc: autoOffInfo.isoUtc,
+    autoOffAtText: autoOffInfo.text,
     variables,
     payload: {
       status: 'alwaysEnabled',
@@ -1188,6 +1376,8 @@ export function buildPowerAutomateEvaluatePayload(params: {
     externalAudience: params.config.externalAudience,
     scheduledStartUtc: built.payload.scheduledStartDateTime?.dateTime || null,
     scheduledEndUtc: built.payload.scheduledEndDateTime?.dateTime || null,
+    autoOffAtUtc: built.autoOffAtUtc,
+    autoOffAtText: built.autoOffAtText,
     graphAutomaticRepliesPayload: built.payload,
     timezone: timeZone,
     evaluatedAt: params.now.toISOString(),
@@ -1221,10 +1411,27 @@ export function formatOutlookConfigToEnvLines(
       lines.push(`OUTLOOK_OOO_BUSY_MIN_HOURS="${config.busyMinHours}"`);
     }
   }
+  const cutoffMode = normalizeEveCutoffMode(config.eveCutoffMode);
+  if (cutoffMode !== 'eve_end') {
+    lines.push(`OUTLOOK_OOO_CUTOFF_MODE="${cutoffMode}"`);
+  }
+  if (cutoffMode === 'fixed_time') {
+    lines.push(`OUTLOOK_OOO_CUTOFF_TIME="${normalizeEveCutoffTime(config.eveCutoffTime)}"`);
+  }
   if (config.internalTemplate?.trim()) {
     lines.push(
       `OUTLOOK_OOO_INTERNAL_TEMPLATE="${serializeEnvTemplateValue(config.internalTemplate)}"`
     );
+  }
+  if (config.triggerTemplates) {
+    for (const [trigger, envKey] of Object.entries(OUTLOOK_OOO_TRIGGER_ENV_KEYS) as Array<
+      [OutlookOooTrigger, string]
+    >) {
+      const val = config.triggerTemplates[trigger]?.trim();
+      if (val) {
+        lines.push(`${envKey}="${serializeEnvTemplateValue(val)}"`);
+      }
+    }
   }
   if (refreshToken) {
     lines.push(`OUTLOOK_REFRESH_TOKEN="${refreshToken}"`);

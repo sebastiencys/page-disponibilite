@@ -9,6 +9,7 @@ import {
   resolveScheduleFromEnv,
 } from '../src/lib/availability.ts';
 import {
+  OUTLOOK_TEMPLATE_MAX_LEN,
   buildGraphAutomaticRepliesPayload,
   buildPowerAutomateEvaluatePayload,
   buildOutlookOooRssXml,
@@ -16,8 +17,11 @@ import {
   normalizeBusyFilter,
   normalizeBusyMinHours,
   normalizeDeliveryMode,
+  normalizeEveCutoffMode,
+  normalizeEveCutoffTime,
   normalizeExternalAudience,
   normalizeOutlookTriggers,
+  normalizeTriggerTemplates,
   resolveOutlookOooConfigFromEnv,
   type OutlookOooConfig,
 } from '../src/lib/outlookOoo.ts';
@@ -55,9 +59,23 @@ function buildConfigFromBody(raw: unknown): Partial<OutlookOooConfig> | undefine
   if (obj.triggers !== undefined) override.triggers = normalizeOutlookTriggers(obj.triggers);
   if (obj.busyFilter !== undefined) override.busyFilter = normalizeBusyFilter(obj.busyFilter);
   if (obj.busyMinHours !== undefined) override.busyMinHours = normalizeBusyMinHours(obj.busyMinHours);
-  if (typeof obj.template === 'string') override.template = obj.template.slice(0, 8000);
+  if (obj.eveCutoffMode !== undefined) {
+    override.eveCutoffMode = normalizeEveCutoffMode(obj.eveCutoffMode);
+  }
+  if (obj.eveCutoffTime !== undefined) {
+    override.eveCutoffTime = normalizeEveCutoffTime(obj.eveCutoffTime);
+  }
+  if (typeof obj.template === 'string') {
+    override.template = obj.template.slice(0, OUTLOOK_TEMPLATE_MAX_LEN);
+  }
   if (typeof obj.internalTemplate === 'string') {
-    override.internalTemplate = obj.internalTemplate.slice(0, 8000);
+    override.internalTemplate = obj.internalTemplate.slice(0, OUTLOOK_TEMPLATE_MAX_LEN);
+  }
+  if (obj.triggerTemplates !== undefined) {
+    override.triggerTemplates = normalizeTriggerTemplates(
+      obj.triggerTemplates,
+      OUTLOOK_TEMPLATE_MAX_LEN
+    );
   }
   if (obj.externalAudience !== undefined) {
     override.externalAudience = normalizeExternalAudience(obj.externalAudience);
@@ -445,8 +463,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         )
       : undefined;
 
+    const serverConfig = resolveOutlookOooConfigFromEnv(process.env);
     return res.status(200).json({
       config,
+      serverConfig,
       connection,
       imapConnection,
       rssFeed,

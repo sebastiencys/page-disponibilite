@@ -33,15 +33,19 @@ import {
   DEFAULT_OUTLOOK_OOO_CONFIG,
   DEFAULT_OUTLOOK_OOO_TEMPLATE_FR,
   DEFAULT_OUTLOOK_OOO_TEMPLATE_EN,
+  OUTLOOK_OOO_TRIGGER_ENV_KEYS,
   isHtmlOutlookTemplate,
   sanitizeOutlookEmailHtml,
   appendHtmlSignatureToTemplate,
   formatReplyMessageHtml,
+  normalizeEveCutoffMode,
+  normalizeEveCutoffTime,
   type OutlookOooConfig,
   type OutlookOooTrigger,
   type OutlookExternalAudience,
   type OutlookDeliveryMode,
   type OutlookBusyFilter,
+  type OutlookEveCutoffMode,
   type GraphAutomaticRepliesSetting,
   type OutlookTemplateVariables,
 } from '../lib/outlookOoo.ts';
@@ -108,6 +112,8 @@ interface OutlookPreviewState {
   renderedInternalText: string;
   renderedHtml?: string;
   renderedInternalHtml?: string;
+  autoOffAtUtc?: string | null;
+  autoOffAtText?: string | null;
   variables: OutlookTemplateVariables;
   payload: GraphAutomaticRepliesSetting;
 }
@@ -192,6 +198,77 @@ const TEMPLATE_TAGS: Array<{ tag: string; label: string }> = [
   { tag: '{{lien_agenda}}', label: 'Lien agenda' },
 ];
 
+const TEMPLATE_TABS: Array<{ id: 'default' | OutlookOooTrigger; shortLabel: string; label: string }> = [
+  { id: 'default', shortLabel: 'Par défaut', label: 'Modèle par défaut (tous les motifs sans message dédié)' },
+  { id: 'holiday', shortLabel: 'Congés', label: 'Congés / Jours fériés' },
+  { id: 'day_off', shortLabel: 'Jours off', label: 'Jours off en semaine' },
+  { id: 'off_hours', shortLabel: 'Hors hor.', label: 'Hors horaires & Week-end' },
+  { id: 'lunch', shortLabel: 'Pause', label: 'Pause déjeuner / Pause' },
+  { id: 'busy', shortLabel: 'Réunion', label: 'En réunion / Rendez-vous' },
+  { id: 'dnd', shortLabel: 'NPD', label: 'Ne pas déranger' },
+];
+
+function computeConfigDriftItems(
+  studio: OutlookOooConfig,
+  server: OutlookOooConfig | null
+): string[] {
+  if (!server) return [];
+  const diffs: string[] = [];
+
+  if (studio.enabled !== server.enabled) {
+    diffs.push(
+      `OUTLOOK_OOO_ENABLED (${studio.enabled ? 'true' : 'false'} ici vs ${server.enabled ? 'true' : 'false'} sur le serveur)`
+    );
+  }
+  if (studio.deliveryMode !== server.deliveryMode) {
+    diffs.push(`OUTLOOK_OOO_MODE (${studio.deliveryMode} ici vs ${server.deliveryMode} sur le serveur)`);
+  }
+  const sTrig = [...studio.triggers].sort();
+  const eTrig = [...server.triggers].sort();
+  if (sTrig.join(',') !== eTrig.join(',')) {
+    const missingOnServer = sTrig.filter(t => !eTrig.includes(t));
+    if (missingOnServer.length > 0) {
+      diffs.push(`OUTLOOK_OOO_TRIGGERS (${missingOnServer.join(', ')} absent de la config serveur)`);
+    } else {
+      diffs.push(`OUTLOOK_OOO_TRIGGERS (${studio.triggers.join(',')} ici vs ${server.triggers.join(',')} sur le serveur)`);
+    }
+  }
+  if (studio.externalAudience !== server.externalAudience) {
+    diffs.push(`OUTLOOK_OOO_EXTERNAL_AUDIENCE (${studio.externalAudience} vs ${server.externalAudience})`);
+  }
+  if (
+    studio.busyFilter !== server.busyFilter ||
+    (studio.busyFilter === 'min_hours' && studio.busyMinHours !== server.busyMinHours)
+  ) {
+    diffs.push('OUTLOOK_OOO_BUSY_FILTER / OUTLOOK_OOO_BUSY_MIN_HOURS modifié');
+  }
+  const sCutoff = normalizeEveCutoffMode(studio.eveCutoffMode);
+  const eCutoff = normalizeEveCutoffMode(server.eveCutoffMode);
+  if (
+    sCutoff !== eCutoff ||
+    (sCutoff === 'fixed_time' &&
+      normalizeEveCutoffTime(studio.eveCutoffTime) !== normalizeEveCutoffTime(server.eveCutoffTime))
+  ) {
+    diffs.push('OUTLOOK_OOO_CUTOFF_MODE / OUTLOOK_OOO_CUTOFF_TIME modifié');
+  }
+  if ((studio.template || '').trim() !== (server.template || '').trim()) {
+    diffs.push('OUTLOOK_OOO_TEMPLATE modifié (à réexporter vers Vercel en b64: si HTML)');
+  }
+  if ((studio.internalTemplate || '').trim() !== (server.internalTemplate || '').trim()) {
+    diffs.push('OUTLOOK_OOO_INTERNAL_TEMPLATE modifié');
+  }
+  for (const [trigger, envKey] of Object.entries(OUTLOOK_OOO_TRIGGER_ENV_KEYS) as Array<
+    [OutlookOooTrigger, string]
+  >) {
+    const sv = (studio.triggerTemplates?.[trigger] || '').trim();
+    const ev = (server.triggerTemplates?.[trigger] || '').trim();
+    if (sv !== ev) {
+      diffs.push(`${envKey} modifié`);
+    }
+  }
+  return diffs;
+}
+
 function buildConfigSignature(cfg: OutlookOooConfig, rawTestTime: string): string {
   return JSON.stringify({
     enabled: cfg.enabled,
@@ -199,8 +276,11 @@ function buildConfigSignature(cfg: OutlookOooConfig, rawTestTime: string): strin
     triggers: cfg.triggers,
     busyFilter: cfg.busyFilter,
     busyMinHours: cfg.busyMinHours,
+    eveCutoffMode: normalizeEveCutoffMode(cfg.eveCutoffMode),
+    eveCutoffTime: normalizeEveCutoffTime(cfg.eveCutoffTime),
     template: cfg.template,
     internalTemplate: cfg.internalTemplate || '',
+    triggerTemplates: cfg.triggerTemplates || {},
     externalAudience: cfg.externalAudience,
     lang: cfg.lang || 'fr',
     testTime: rawTestTime,
@@ -223,6 +303,8 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [config, setConfig] = useState<OutlookOooConfig>(DEFAULT_OUTLOOK_OOO_CONFIG);
+  const [serverConfig, setServerConfig] = useState<OutlookOooConfig | null>(null);
+  const [activeTemplateTab, setActiveTemplateTab] = useState<'default' | OutlookOooTrigger>('default');
   const [connection, setConnection] = useState<OutlookConnectionState>({
     oauthAppConfigured: false,
     connected: false,
@@ -330,6 +412,9 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
         if (data.config) {
           lastSyncedSignatureRef.current = buildConfigSignature(data.config, effectiveTime);
           setConfig(data.config);
+        }
+        if (data.serverConfig) {
+          setServerConfig(data.serverConfig);
         }
         if (data.connection) setConnection(data.connection);
         if (data.imapConnection) setImapConnection(data.imapConnection);
@@ -695,19 +780,46 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
     });
   };
 
+  const getCurrentEditorTemplate = (cfg: OutlookOooConfig): string => {
+    if (activeTemplateTab === 'default') return cfg.template;
+    return cfg.triggerTemplates?.[activeTemplateTab] || '';
+  };
+
+  const setCurrentEditorTemplate = (
+    updater: (currentVal: string) => string
+  ) => {
+    handleConfigChange(prev => {
+      if (activeTemplateTab === 'default') {
+        return { ...prev, template: updater(prev.template) };
+      }
+      const currentVal = prev.triggerTemplates?.[activeTemplateTab] || '';
+      const nextVal = updater(currentVal);
+      const nextMap = { ...(prev.triggerTemplates || {}) };
+      if (nextVal.trim()) {
+        nextMap[activeTemplateTab] = nextVal;
+      } else {
+        delete nextMap[activeTemplateTab];
+      }
+      return {
+        ...prev,
+        triggerTemplates: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+      };
+    });
+  };
+
   const handleInsertTag = (tag: string) => {
     const el = templateRef.current;
+    const currentText = getCurrentEditorTemplate(config);
     if (!el) {
-      handleConfigChange(prev => ({
-        ...prev,
-        template: `${prev.template}${prev.template.endsWith(' ') || prev.template.endsWith('\n') ? '' : ' '}${tag}`,
-      }));
+      setCurrentEditorTemplate(
+        prev => `${prev}${prev.endsWith(' ') || prev.endsWith('\n') || !prev ? '' : ' '}${tag}`
+      );
       return;
     }
-    const start = el.selectionStart ?? config.template.length;
-    const end = el.selectionEnd ?? config.template.length;
-    const nextVal = `${config.template.slice(0, start)}${tag}${config.template.slice(end)}`;
-    handleConfigChange(prev => ({ ...prev, template: nextVal }));
+    const start = el.selectionStart ?? currentText.length;
+    const end = el.selectionEnd ?? currentText.length;
+    const nextVal = `${currentText.slice(0, start)}${tag}${currentText.slice(end)}`;
+    setCurrentEditorTemplate(() => nextVal);
     window.requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + tag.length, start + tag.length);
@@ -746,16 +858,12 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
       }
       setErrorMsg(null);
       if (htmlImportModeRef.current === 'signature') {
-        handleConfigChange(prev => ({
-          ...prev,
-          template: appendHtmlSignatureToTemplate(prev.template, sanitized),
-        }));
+        setCurrentEditorTemplate(prev =>
+          appendHtmlSignatureToTemplate(prev || config.template, sanitized)
+        );
         setSuccessMsg(`Signature HTML ajoutée depuis « ${file.name} ».`);
       } else {
-        handleConfigChange(prev => ({
-          ...prev,
-          template: sanitized,
-        }));
+        setCurrentEditorTemplate(() => sanitized);
         setSuccessMsg(`Modèle HTML importé depuis « ${file.name} ».`);
       }
       window.setTimeout(() => setSuccessMsg(null), 3500);
@@ -899,6 +1007,41 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
           <span>{successMsg}</span>
         </div>
       )}
+
+      {/* Server / Studio Env Drift Diagnostic Banner */}
+      {(() => {
+        const driftItems = computeConfigDriftItems(config, serverConfig);
+        if (driftItems.length === 0) return null;
+        return (
+          <div className="p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <div className="font-semibold">
+                  Écart détecté entre ce Studio et les variables d&apos;environnement du serveur ({driftItems.length})
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] opacity-90 break-words">
+                  {driftItems.slice(0, 5).map(item => (
+                    <li key={item}>{item}</li>
+                  ))}
+                  {driftItems.length > 5 && (
+                    <li>… et {driftItems.length - 5} autre(s) réglage(s) modifié(s)</li>
+                  )}
+                </ul>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleGenerateEnvExport()}
+              disabled={loadingEnvExport}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold bg-amber-600 hover:bg-amber-500 text-white shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <FileCode className="w-3.5 h-3.5" />
+              <span>{loadingEnvExport ? 'Génération...' : 'Exporter pour Vercel'}</span>
+            </button>
+          </div>
+        );
+      })()}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Delivery Mode, Triggers & Message Config */}
@@ -1748,6 +1891,87 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                   )}
                 </div>
               )}
+
+              {/* Configurable Eve-of-Return Cutoff */}
+              {(config.triggers.includes('holiday') || config.triggers.includes('day_off')) && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <Clock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Coupure avant le jour de reprise (Congés &amp; Jours off) :</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: 'eve_end' as OutlookEveCutoffMode,
+                        label: 'Fin de la veille',
+                        hint: 'Ex. lundi 17h30',
+                      },
+                      {
+                        id: 'fixed_time' as OutlookEveCutoffMode,
+                        label: 'Heure fixe la veille',
+                        hint: 'Choix HH:MM',
+                      },
+                      {
+                        id: 'until_return' as OutlookEveCutoffMode,
+                        label: 'Jusqu’à la reprise',
+                        hint: 'Sans coupure veille',
+                      },
+                    ].map(modeOpt => {
+                      const active = normalizeEveCutoffMode(config.eveCutoffMode) === modeOpt.id;
+                      return (
+                        <label
+                          key={modeOpt.id}
+                          className={`flex items-start gap-2 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-white dark:bg-slate-900 border-indigo-400 dark:border-indigo-600 font-semibold text-slate-900 dark:text-slate-100'
+                              : 'bg-white/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="eveCutoffMode"
+                            value={modeOpt.id}
+                            checked={active}
+                            onChange={() =>
+                              handleConfigChange(prev => ({
+                                ...prev,
+                                eveCutoffMode: modeOpt.id,
+                                eveCutoffTime: prev.eveCutoffTime || '18:00',
+                              }))
+                            }
+                            className="mt-0.5 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <div className="min-w-0">
+                            <div>{modeOpt.label}</div>
+                            <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                              {modeOpt.hint}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {normalizeEveCutoffMode(config.eveCutoffMode) === 'fixed_time' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-slate-700 dark:text-slate-200">
+                      <label htmlFor="eve-cutoff-time" className="font-medium">
+                        Couper la veille à partir de :
+                      </label>
+                      <input
+                        id="eve-cutoff-time"
+                        type="time"
+                        value={normalizeEveCutoffTime(config.eveCutoffTime)}
+                        onChange={e =>
+                          handleConfigChange(prev => ({
+                            ...prev,
+                            eveCutoffTime: normalizeEveCutoffTime(e.target.value),
+                          }))
+                        }
+                        className="px-2.5 py-1 text-xs font-mono rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Audience + Lang */}
@@ -1840,80 +2064,148 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
               </div>
             </div>
 
-            {/* Main Template Editor */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <label
-                    htmlFor="outlook-ooo-template"
-                    className="text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    Message modèle du répondeur automatique
-                  </label>
-                  {isHtmlOutlookTemplate(config.template) && (
-                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300">
-                      Mode HTML
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    ref={htmlImportInputRef}
-                    type="file"
-                    accept=".html,.htm,.txt,text/html,text/plain"
-                    onChange={e => void handleHtmlFileSelected(e)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => triggerHtmlImport('signature')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
-                    title="Ajouter votre signature HTML en bas du message actuel"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>+ Signature .html</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => triggerHtmlImport('replace')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                    title="Remplacer le message par un fichier HTML complet"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>Importer .html</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDownloadHtmlFile(
-                        'modele-repondeur.html',
-                        isHtmlOutlookTemplate(config.template)
-                          ? sanitizeOutlookEmailHtml(config.template)
-                          : formatReplyMessageHtml(config.template)
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                    title="Exporter ce modèle (avec balises) en fichier .html"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>Exporter .html</span>
-                  </button>
+            {/* Main Template Editor with Optional Per-Trigger Tabs */}
+            <div className="space-y-2.5">
+              {/* Trigger message selector tabs */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Message par motif (optionnel — laisse vide pour utiliser le modèle par défaut) :
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {TEMPLATE_TABS.map(tab => {
+                    const isSelected = activeTemplateTab === tab.id;
+                    const hasCustom =
+                      tab.id !== 'default' && Boolean(config.triggerTemplates?.[tab.id]?.trim());
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTemplateTab(tab.id)}
+                        title={tab.label}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-900 dark:border-indigo-500'
+                            : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-700'
+                        }`}
+                      >
+                        <span>{tab.shortLabel}</span>
+                        {hasCustom && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              isSelected ? 'bg-emerald-300' : 'bg-emerald-500'
+                            }`}
+                            aria-label="Message personnalisé défini"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <textarea
-                id="outlook-ooo-template"
-                ref={templateRef}
-                rows={8}
-                value={config.template}
-                onChange={e =>
-                  handleConfigChange(prev => ({ ...prev, template: e.target.value }))
-                }
-                className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono leading-relaxed rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                placeholder={DEFAULT_OUTLOOK_OOO_TEMPLATE_FR}
-              />
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Texte simple ou HTML acceptés : les scripts et attributs dangereux sont automatiquement nettoyés à l&apos;import et à l&apos;envoi.
-              </p>
+
+              {(() => {
+                const activeEditorValue = getCurrentEditorTemplate(config);
+                const activeTabMeta = TEMPLATE_TABS.find(t => t.id === activeTemplateTab);
+                const isCustomTab = activeTemplateTab !== 'default';
+                const editorIsHtml = isHtmlOutlookTemplate(activeEditorValue || (isCustomTab ? '' : config.template));
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor="outlook-ooo-template"
+                          className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+                        >
+                          {isCustomTab
+                            ? `Message dédié : ${activeTabMeta?.label}`
+                            : 'Message modèle du répondeur automatique'}
+                        </label>
+                        {editorIsHtml && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300">
+                            Mode HTML
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isCustomTab && activeEditorValue.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setCurrentEditorTemplate(() => '')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+                            title="Revenir au modèle par défaut pour ce motif"
+                          >
+                            <span>Utiliser le modèle par défaut</span>
+                          </button>
+                        )}
+                        <input
+                          ref={htmlImportInputRef}
+                          type="file"
+                          accept=".html,.htm,.txt,text/html,text/plain"
+                          onChange={e => void handleHtmlFileSelected(e)}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => triggerHtmlImport('signature')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
+                          title="Ajouter votre signature HTML en bas du message actuel"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>+ Signature .html</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => triggerHtmlImport('replace')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          title="Remplacer le message par un fichier HTML complet"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>Importer .html</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDownloadHtmlFile(
+                              activeTemplateTab === 'default'
+                                ? 'modele-repondeur.html'
+                                : `modele-repondeur-${activeTemplateTab}.html`,
+                              isHtmlOutlookTemplate(activeEditorValue || config.template)
+                                ? sanitizeOutlookEmailHtml(activeEditorValue || config.template)
+                                : formatReplyMessageHtml(activeEditorValue || config.template)
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          title="Exporter ce modèle (avec balises) en fichier .html"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Exporter .html</span>
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      id="outlook-ooo-template"
+                      ref={templateRef}
+                      rows={8}
+                      value={activeEditorValue}
+                      onChange={e => setCurrentEditorTemplate(() => e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono leading-relaxed rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      placeholder={
+                        isCustomTab
+                          ? `Laissez vide pour utiliser automatiquement le modèle par défaut lors d'un événement « ${activeTabMeta?.label} ».`
+                          : DEFAULT_OUTLOOK_OOO_TEMPLATE_FR
+                      }
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        Texte simple ou HTML acceptés : les scripts et attributs dangereux sont automatiquement nettoyés.
+                      </span>
+                      <span className="font-mono text-[10px]">
+                        {activeEditorValue.length} / 32 000 car.
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             {/* Optional separate internal message */}
@@ -1981,15 +2273,22 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
               )}
             </div>
 
-            {/* Simulator timestamp picker */}
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
-              <label
-                htmlFor="outlook-test-time"
-                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                Tester à une date/heure précise (ex. un jour de congé) :
-              </label>
+            {/* Simulator timestamp picker + quick presets */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="outlook-test-time"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+                  Simulateur de date / heure :
+                </label>
+                {testTimeInput && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
+                    Simulation active
+                  </span>
+                )}
+              </div>
               <input
                 id="outlook-test-time"
                 type="datetime-local"
@@ -2014,7 +2313,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                       ? `Répondeur ACTIF (${preview.matchedTrigger})`
                       : !config.enabled
                       ? 'Répondeur DÉSACTIVÉ (coupé manuellement)'
-                      : 'Répondeur DÉSACTIVÉ (statut non ciblé)'}
+                      : 'Répondeur DÉSACTIVÉ (statut non ciblé ou coupé avant reprise)'}
                   </span>
                   {availabilityStatus && (
                     <span className="font-mono text-[11px] opacity-80">
@@ -2022,114 +2321,37 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] opacity-90">
-                  {!config.enabled ? (
-                    <>Cochez <strong>Répondeur activé</strong> dans la section 2 pour autoriser l&apos;envoi automatique. · </>
-                  ) : null}
-                  Statut évalué : <strong>{availabilityStatus?.title || '—'}</strong>
-                  {preview.payload.scheduledEndDateTime?.dateTime && (
-                    <>
-                      {' '}· Fin programmée :{' '}
-                      <code className="font-mono">
-                        {preview.payload.scheduledEndDateTime.dateTime} UTC
-                      </code>
-                    </>
+                <div className="text-[11px] opacity-90 space-y-0.5">
+                  <div>
+                    {!config.enabled ? (
+                      <>Cochez <strong>Répondeur activé</strong> dans la section 2 pour autoriser l&apos;envoi automatique. · </>
+                    ) : null}
+                    Statut évalué : <strong>{availabilityStatus?.title || '—'}</strong>
+                    {preview.payload.scheduledEndDateTime?.dateTime && (
+                      <>
+                        {' '}· Reprise :{' '}
+                        <code className="font-mono">
+                          {preview.payload.scheduledEndDateTime.dateTime} UTC
+                        </code>
+                      </>
+                    )}
+                  </div>
+                  {preview.shouldBeActive && preview.autoOffAtText && (
+                    <div className="font-medium text-amber-800 dark:text-amber-300">
+                      Coupure automatique prévue : actif jusqu&apos;à <strong>{preview.autoOffAtText}</strong>
+                    </div>
                   )}
                 </div>
               </div>
             )}
 
-            {/* Rendered Email Preview */}
-            {(() => {
-              const previewHtml =
-                preview?.renderedHtml ||
-                (preview?.renderedText ? formatReplyMessageHtml(preview.renderedText) : '');
-              const hasRichHtml = Boolean(preview?.isHtml || isHtmlOutlookTemplate(config.template));
-              return (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-                  <div className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <span>Rendu du message envoyé</span>
-                      <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-600 overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewViewMode('visual')}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] cursor-pointer ${
-                            previewViewMode === 'visual'
-                              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
-                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
-                          }`}
-                        >
-                          <Eye className="w-2.5 h-2.5" />
-                          <span>Aperçu</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPreviewViewMode('html')}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] cursor-pointer ${
-                            previewViewMode === 'html'
-                              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
-                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
-                          }`}
-                        >
-                          <Code2 className="w-2.5 h-2.5" />
-                          <span>HTML</span>
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          preview &&
-                          handleCopy(
-                            'preview',
-                            previewViewMode === 'html' ? previewHtml : preview.renderedText
-                          )
-                        }
-                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                      >
-                        {copiedKey === 'preview' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        <span>
-                          {copiedKey === 'preview'
-                            ? 'Copié'
-                            : previewViewMode === 'html'
-                            ? 'Copier HTML'
-                            : 'Copier'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          previewHtml && handleDownloadHtmlFile('repondeur-outlook.html', previewHtml)
-                        }
-                        className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
-                        title="Télécharger le HTML final avec balises résolues"
-                      >
-                        <Download className="w-3 h-3" />
-                        <span>.html</span>
-                      </button>
-                    </div>
-                  </div>
-                  {previewViewMode === 'html' ? (
-                    <pre className="p-3.5 bg-slate-950 text-slate-100 text-[10px] font-mono overflow-x-auto max-h-64 whitespace-pre-wrap break-all leading-relaxed">
-                      {previewHtml || 'Chargement du HTML...'}
-                    </pre>
-                  ) : hasRichHtml && previewHtml ? (
-                    <iframe
-                      sandbox=""
-                      title="Aperçu HTML du message"
-                      srcDoc={previewHtml}
-                      className="w-full min-h-[280px] bg-white border-0"
-                    />
-                  ) : (
-                    <div className="p-4 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[140px]">
-                      {preview?.renderedText || 'Chargement de l’aperçu...'}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+            <a
+              href="#outlook-full-preview"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Voir le rendu HTML pleine largeur ci-dessous</span>
+            </a>
 
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row gap-2.5">
@@ -2263,6 +2485,106 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
           </section>
         </div>
       </div>
+
+      {/* Full-Width Rendered Email Preview Card */}
+      <section
+        id="outlook-full-preview"
+        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden"
+      >
+        {(() => {
+          const previewHtml =
+            preview?.renderedHtml ||
+            (preview?.renderedText ? formatReplyMessageHtml(preview.renderedText) : '');
+          const hasRichHtml = Boolean(preview?.isHtml || isHtmlOutlookTemplate(config.template));
+          return (
+            <>
+              <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    Rendu du message envoyé (aperçu pleine largeur)
+                  </h2>
+                  <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-600 overflow-hidden text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewViewMode('visual')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 cursor-pointer ${
+                        previewViewMode === 'visual'
+                          ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
+                          : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                      }`}
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>Aperçu visuel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewViewMode('html')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 cursor-pointer ${
+                        previewViewMode === 'html'
+                          ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
+                          : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                      }`}
+                    >
+                      <Code2 className="w-3 h-3" />
+                      <span>Code HTML</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      preview &&
+                      handleCopy(
+                        'preview',
+                        previewViewMode === 'html' ? previewHtml : preview.renderedText
+                      )
+                    }
+                    className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    {copiedKey === 'preview' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>
+                      {copiedKey === 'preview'
+                        ? 'Copié'
+                        : previewViewMode === 'html'
+                        ? 'Copier HTML'
+                        : 'Copier le texte'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      previewHtml && handleDownloadHtmlFile('repondeur-outlook.html', previewHtml)
+                    }
+                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                    title="Télécharger le HTML final avec balises résolues"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Télécharger .html</span>
+                  </button>
+                </div>
+              </div>
+              {previewViewMode === 'html' ? (
+                <pre className="p-4 bg-slate-950 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-[420px] whitespace-pre-wrap break-all leading-relaxed">
+                  {previewHtml || 'Chargement du HTML...'}
+                </pre>
+              ) : hasRichHtml && previewHtml ? (
+                <iframe
+                  sandbox=""
+                  title="Aperçu HTML pleine largeur du message"
+                  srcDoc={previewHtml}
+                  className="w-full min-h-[340px] bg-white border-0"
+                />
+              ) : (
+                <div className="p-6 bg-white dark:bg-slate-950 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[180px]">
+                  {preview?.renderedText || 'Chargement de l’aperçu...'}
+                </div>
+              )}
+            </>
+          );
+        })()}
+      </section>
     </div>
   );
 };

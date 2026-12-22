@@ -367,15 +367,16 @@ L'onglet **Répondeur Outlook** (`?view=outlook`) connecte DispoLive à votre me
    - Programmez un cron gratuit (ex. `cron-job.org` toutes les 5 à 10 min) sur `GET https://<votre-domaine>/api/outlook-ooo-sync?mode=imap` avec l'en-tête `Authorization: Bearer <CRON_SECRET>`.
    - Applique les en-têtes anti-boucle RFC 3834 (`Auto-Submitted`, `Precedence`, `X-Auto-Response-Suppress`), filtre les adresses automatisées (`noreply`, listes de diffusion) et marque chaque message traité avec `\Answered`.
 
-- **Modèle texte ou HTML & signature** (`OUTLOOK_OOO_TEMPLATE`) :
-  - Utilisez les boutons **`+ Signature .html`**, **`Importer .html`** et **`Exporter .html`** directement dans l'éditeur (prévisualisation isolée *Aperçu / HTML* + export du rendu final `.html`).
+- **Modèle texte ou HTML & signature** (`OUTLOOK_OOO_TEMPLATE`, jusqu'à **32 000 caractères**) :
+  - Utilisez les boutons **`+ Signature .html`**, **`Importer .html`** et **`Exporter .html`** directement dans l'éditeur (prévisualisation isolée pleine largeur *Aperçu visuel / Code HTML* + export du rendu final `.html`).
+  - **Message dédié par motif (optionnel)** : surchargez le message par défaut via l'éditeur à onglets du Studio ou les variables `OUTLOOK_OOO_TEMPLATE_HOLIDAY`, `OUTLOOK_OOO_TEMPLATE_DAY_OFF`, `OUTLOOK_OOO_TEMPLATE_OFF_HOURS`, `OUTLOOK_OOO_TEMPLATE_LUNCH`, `OUTLOOK_OOO_TEMPLATE_BUSY`, `OUTLOOK_OOO_TEMPLATE_DND` *(format `b64:...` automatique pour le HTML à l'export Vercel)*.
   - Le HTML est nettoyé (scripts, iframes, gestionnaires d'événements et liens non sûrs retirés) et automatiquement converti sans guillemets doubles bruts pour le flux RSS Power Automate.
 - **Balises utilisables dans votre message modèle** :
   - Retour & statut : `{{date_reprise}}`, `{{heure_reprise}}`, `{{reprise}}`, `{{date_reprise_courte}}`, `{{jour_reprise}}`, `{{date_du_jour}}`, `{{heure_actuelle}}`, `{{statut}}`, `{{motif}}`.
   - Identité & contact : `{{nom}}` *(nom complet)*, `{{prenom}}`, `{{nom_famille}}`, `{{poste}}`, `{{entreprise}}`, `{{email}}`, `{{lien_agenda}}`.
-- **Déclencheurs (`OUTLOOK_OOO_TRIGGERS`) & filtre réunion** :
+- **Déclencheurs (`OUTLOOK_OOO_TRIGGERS`), coupure de veille & filtre réunion** :
   - Liste séparée par virgules parmi `holiday` *(congés/fériés)*, `day_off` *(jours off en semaine)*, `off_hours` *(soirs, matins & week-end)*, `lunch`, `busy`, `dnd`. Par défaut : `holiday,day_off`. Exemple : `OUTLOOK_OOO_TRIGGERS="holiday,day_off,off_hours,busy"`.
-  - Pour `holiday` et `day_off`, le répondeur s'éteint automatiquement dès l'heure de fin de la **veille de reprise** (ex. lundi off, reprise mardi à 08h30 → coupure dès lundi 17h30).
+  - **Coupure avant le jour de reprise** (`holiday` et `day_off`) : configurable via `OUTLOOK_OOO_CUTOFF_MODE` (`eve_end` par défaut = fin de la veille, ex. lundi 17h30 ; `fixed_time` avec `OUTLOOK_OOO_CUTOFF_TIME="HH:MM"` ; ou `until_return` sans coupure anticipée).
   - Lorsque `busy` est actif, `OUTLOOK_OOO_BUSY_FILTER` permet de cibler `all` *(tous RDV)*, `all_day` *(journée complète uniquement)* ou `min_hours` *(durée ≥ `OUTLOOK_OOO_BUSY_MIN_HOURS` heures)*.
 - **Synchronisation automatique (Cron)** :
   - Appelez `GET /api/outlook-ooo-sync` avec l'en-tête `Authorization: Bearer <CRON_SECRET>` *(ou `?mode=imap` / `?mode=graph` / `?mode=powerautomate`)*.

@@ -30,6 +30,8 @@ import {
   normalizeEnvOutlookTemplate,
   encodeTemplateBase64Utf8,
   decodeTemplateBase64Utf8,
+  OUTLOOK_TEMPLATE_MAX_LEN,
+  resolveEffectiveTemplateForTrigger,
 } from './outlookOoo.ts';
 
 const BASE_SCHEDULE: ScheduleConfig = {
@@ -784,5 +786,181 @@ test('holiday and day_off auto-replies shut off at the end of the day preceding 
     false
   );
 });
+
+test('configurable eveCutoffMode supports eve_end, fixed_time, and until_return with autoOffAt metadata', () => {
+  const mon1730 = new Date('2026-12-21T17:30:00+01:00');
+  const mon1859 = new Date('2026-12-21T18:59:00+01:00');
+  const mon1900 = new Date('2026-12-21T19:00:00+01:00');
+  const mon1000 = new Date('2026-12-21T10:00:00+01:00');
+
+  const avail1000 = calculateAvailability(mon1000, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  const avail1730 = calculateAvailability(mon1730, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  const avail1859 = calculateAvailability(mon1859, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  const avail1900 = calculateAvailability(mon1900, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+
+  // Default eve_end exposes autoOffAtText "lundi 21 décembre à 17h30"
+  const resDefault = buildGraphAutomaticRepliesPayload({
+    now: mon1000,
+    availability: avail1000,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['day_off'] },
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resDefault.shouldBeActive, true);
+  assert.equal(resDefault.autoOffAtText, 'lundi 21 décembre à 17h30');
+  assert.equal(resDefault.autoOffAtUtc, '2026-12-21T16:30:00.000Z');
+
+  // fixed_time = 19:00 stays active at 18:59 and shuts off at 19:00
+  const cfgFixed = {
+    ...DEFAULT_OUTLOOK_OOO_CONFIG,
+    enabled: true,
+    triggers: ['day_off' as const],
+    eveCutoffMode: 'fixed_time' as const,
+    eveCutoffTime: '19:00',
+  };
+  const resFixed1859 = buildGraphAutomaticRepliesPayload({
+    now: mon1859,
+    availability: avail1859,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: cfgFixed,
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resFixed1859.shouldBeActive, true);
+  assert.equal(resFixed1859.autoOffAtText, 'lundi 21 décembre à 19h00');
+
+  const resFixed1900 = buildGraphAutomaticRepliesPayload({
+    now: mon1900,
+    availability: avail1900,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: cfgFixed,
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resFixed1900.shouldBeActive, false);
+  assert.equal(resFixed1900.autoOffAtUtc, null);
+
+  // until_return stays active at 17:30 and 19:00 with null autoOffAt
+  const cfgUntilReturn = {
+    ...DEFAULT_OUTLOOK_OOO_CONFIG,
+    enabled: true,
+    triggers: ['day_off' as const],
+    eveCutoffMode: 'until_return' as const,
+  };
+  const resUntil1730 = buildGraphAutomaticRepliesPayload({
+    now: mon1730,
+    availability: avail1730,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: cfgUntilReturn,
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resUntil1730.shouldBeActive, true);
+  assert.equal(resUntil1730.autoOffAtUtc, null);
+  assert.equal(resUntil1730.autoOffAtText, null);
+
+  // Power Automate payload exposes autoOffAt fields too
+  const pa = buildPowerAutomateEvaluatePayload({
+    now: mon1000,
+    availability: avail1000,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: cfgFixed,
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(pa.autoOffAtText, 'lundi 21 décembre à 19h00');
+
+  // Env export omits default eve_end, emits fixed_time + time, and round-trips cleanly
+  const defaultExport = formatOutlookConfigToEnvLines({ ...DEFAULT_OUTLOOK_OOO_CONFIG });
+  assert.equal(defaultExport.includes('OUTLOOK_OOO_CUTOFF_MODE'), false);
+
+  const fixedExport = formatOutlookConfigToEnvLines(cfgFixed);
+  assert.ok(fixedExport.includes('OUTLOOK_OOO_CUTOFF_MODE="fixed_time"'));
+  assert.ok(fixedExport.includes('OUTLOOK_OOO_CUTOFF_TIME="19:00"'));
+  const roundTripped = resolveOutlookOooConfigFromEnv({
+    OUTLOOK_OOO_CUTOFF_MODE: 'fixed_time',
+    OUTLOOK_OOO_CUTOFF_TIME: '19:00',
+  });
+  assert.equal(roundTripped.eveCutoffMode, 'fixed_time');
+  assert.equal(roundTripped.eveCutoffTime, '19:00');
+});
+
+test('triggerTemplates overrides message per trigger, falls back to default, and round-trips HTML via b64 env vars', () => {
+  assert.equal(OUTLOOK_TEMPLATE_MAX_LEN, 32000);
+
+  const htmlDayOff = '<p><strong>Jour off</strong> — retour le {{date_reprise}} à {{heure_reprise}}.</p>';
+  const cfg = {
+    ...DEFAULT_OUTLOOK_OOO_CONFIG,
+    enabled: true,
+    triggers: ['holiday' as const, 'day_off' as const],
+    template: 'Modèle par défaut ({{statut}})',
+    triggerTemplates: {
+      day_off: htmlDayOff,
+    },
+  };
+
+  assert.equal(resolveEffectiveTemplateForTrigger(cfg, 'day_off'), htmlDayOff);
+  assert.equal(resolveEffectiveTemplateForTrigger(cfg, 'holiday'), 'Modèle par défaut ({{statut}})');
+
+  // On Monday day_off, uses dedicated HTML template
+  const mon1000 = new Date('2026-12-21T10:00:00+01:00');
+  const availMon = calculateAvailability(mon1000, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  const resDayOff = buildGraphAutomaticRepliesPayload({
+    now: mon1000,
+    availability: availMon,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: cfg,
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resDayOff.isHtml, true);
+  assert.ok(resDayOff.renderedHtml.includes('<strong>Jour off</strong>'));
+  assert.ok(resDayOff.renderedText.includes('Jour off'));
+
+  // On explicit [Congés], falls back to default plain-text template
+  const wed = new Date('2026-12-16T10:00:00+01:00');
+  const leave: CalendarEvent[] = [
+    {
+      id: 'h-fall',
+      title: '[Congés]',
+      start: '2026-12-16T00:00:00+01:00',
+      end: '2026-12-17T00:00:00+01:00',
+      isAllDay: true,
+      allDayStartDate: '2026-12-16',
+      allDayEndDate: '2026-12-17',
+      isBusy: true,
+    },
+  ];
+  const { schedule: sch, events: evts } = applyCalendarScheduleDirectives(BASE_SCHEDULE, leave, 'Europe/Paris');
+  const availWed = calculateAvailability(wed, sch, evts, undefined, 'Europe/Paris', 'fr', 'person');
+  const resHol = buildGraphAutomaticRepliesPayload({
+    now: wed,
+    availability: availWed,
+    schedule: sch,
+    events: evts,
+    profile: { name: 'Claire' },
+    config: cfg,
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resHol.isHtml, false);
+  assert.ok(resHol.renderedText.startsWith('Modèle par défaut'));
+
+  // Env export writes OUTLOOK_OOO_TEMPLATE_DAY_OFF as b64: and round-trips losslessly
+  const envOut = formatOutlookConfigToEnvLines(cfg);
+  const m = envOut.match(/^OUTLOOK_OOO_TEMPLATE_DAY_OFF="([^"]+)"$/m);
+  assert.ok(m && m[1].startsWith('b64:'));
+  const resolved = resolveOutlookOooConfigFromEnv({
+    OUTLOOK_OOO_TEMPLATE_DAY_OFF: m[1],
+  });
+  assert.equal(resolved.triggerTemplates?.day_off, htmlDayOff);
+});
+
 
 

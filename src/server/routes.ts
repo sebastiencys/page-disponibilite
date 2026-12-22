@@ -71,12 +71,16 @@ import {
 } from './studioAuth.ts';
 
 import {
+  OUTLOOK_TEMPLATE_MAX_LEN,
   resolveOutlookOooConfigFromEnv,
   normalizeOutlookTriggers,
   normalizeExternalAudience,
   normalizeDeliveryMode,
   normalizeBusyFilter,
   normalizeBusyMinHours,
+  normalizeEveCutoffMode,
+  normalizeEveCutoffTime,
+  normalizeTriggerTemplates,
   buildGraphAutomaticRepliesPayload,
   buildPowerAutomateEvaluatePayload,
   buildOutlookOooRssXml,
@@ -1091,9 +1095,23 @@ export async function handleApiRequest(
         if (raw.busyMinHours !== undefined) {
           nextOverride.busyMinHours = normalizeBusyMinHours(raw.busyMinHours);
         }
-        if (typeof raw.template === 'string') nextOverride.template = raw.template.slice(0, 8000);
+        if (raw.eveCutoffMode !== undefined) {
+          nextOverride.eveCutoffMode = normalizeEveCutoffMode(raw.eveCutoffMode);
+        }
+        if (raw.eveCutoffTime !== undefined) {
+          nextOverride.eveCutoffTime = normalizeEveCutoffTime(raw.eveCutoffTime);
+        }
+        if (typeof raw.template === 'string') {
+          nextOverride.template = raw.template.slice(0, OUTLOOK_TEMPLATE_MAX_LEN);
+        }
         if (typeof raw.internalTemplate === 'string') {
-          nextOverride.internalTemplate = raw.internalTemplate.slice(0, 8000);
+          nextOverride.internalTemplate = raw.internalTemplate.slice(0, OUTLOOK_TEMPLATE_MAX_LEN);
+        }
+        if (raw.triggerTemplates !== undefined) {
+          nextOverride.triggerTemplates = normalizeTriggerTemplates(
+            raw.triggerTemplates,
+            OUTLOOK_TEMPLATE_MAX_LEN
+          );
         }
         if (raw.externalAudience !== undefined) {
           nextOverride.externalAudience = normalizeExternalAudience(raw.externalAudience);
@@ -1178,10 +1196,12 @@ export async function handleApiRequest(
           )
         : undefined;
 
+      const serverConfig = resolveOutlookOooConfigFromEnv(process.env);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
           config,
+          serverConfig,
           connection,
           imapConnection,
           rssFeed,
