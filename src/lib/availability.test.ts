@@ -258,16 +258,18 @@ test('all-day event on disabled day (e.g. Monday enabled:false) still displays i
   assert.equal(monWorkAvail.title, 'En réunion / Occupé');
   assert.equal(monWorkAvail.subtitle, 'Reprise mercredi à 08h30');
 
-  // Before work on Mon 23/11 at 07:30 -> OFF_HOURS, Reprise mercredi à 08h30
+  // Before work on disabled Mon 23/11 at 07:30 -> HOLIDAY (Jour off in person mode), Reprise mercredi à 08h30
   const monEarly = createDateInTimezone('2026-11-23', '07:30', tz);
   const monEarlyAvail = calculateAvailability(monEarly, scheduleWithMonDisabled, events, undefined, tz);
-  assert.equal(monEarlyAvail.status, 'OFF_HOURS');
+  assert.equal(monEarlyAvail.status, 'HOLIDAY');
+  assert.equal(monEarlyAvail.title, 'Jour off');
   assert.equal(monEarlyAvail.subtitle, 'Reprise mercredi à 08h30');
 
-  // After work on Mon 23/11 at 18:00 -> OFF_HOURS, Reprise mercredi à 08h30
+  // After work on disabled Mon 23/11 at 18:00 -> HOLIDAY (Jour off in person mode), Reprise mercredi à 08h30
   const monEvening = createDateInTimezone('2026-11-23', '18:00', tz);
   const monEveningAvail = calculateAvailability(monEvening, scheduleWithMonDisabled, events, undefined, tz);
-  assert.equal(monEveningAvail.status, 'OFF_HOURS');
+  assert.equal(monEveningAvail.status, 'HOLIDAY');
+  assert.equal(monEveningAvail.title, 'Jour off');
   assert.equal(monEveningAvail.subtitle, 'Reprise mercredi à 08h30');
 
   // During Tue 24/11 at 14:00 -> BUSY, Reprise mercredi à 08h30
@@ -1270,9 +1272,18 @@ test('exceptional openings allow working on a disabled weekday (e.g. Monday 14/1
   const sunDec13 = createDateInTimezone('2026-12-13', '15:00', tz);
   assert.equal(getNextWorkStart(sunDec13, scheduleExceptionWeek, tz, []).text, 'lundi 14/12 à 08h30');
 
-  // Regular disabled Monday 07/12 at 10:00 -> OFF_HOURS
+  // Regular disabled weekday Monday 07/12 at 10:00 -> HOLIDAY ("Jour off" / "Day off") in person mode; OFF_HOURS in shop mode; weekend stays OFF_HOURS
   const monDec07 = createDateInTimezone('2026-12-07', '10:00', tz);
-  assert.equal(calculateAvailability(monDec07, scheduleExceptionWeek, [], undefined, tz).status, 'OFF_HOURS');
+  const monDec07PersonFr = calculateAvailability(monDec07, scheduleExceptionWeek, [], undefined, tz, 'fr', 'person');
+  assert.equal(monDec07PersonFr.status, 'HOLIDAY');
+  assert.equal(monDec07PersonFr.title, 'Jour off');
+  const monDec07PersonEn = calculateAvailability(monDec07, scheduleExceptionWeek, [], undefined, tz, 'en', 'person');
+  assert.equal(monDec07PersonEn.status, 'HOLIDAY');
+  assert.equal(monDec07PersonEn.title, 'Day off');
+  const monDec07Shop = calculateAvailability(monDec07, scheduleExceptionWeek, [], undefined, tz, 'fr', 'shop');
+  assert.equal(monDec07Shop.status, 'OFF_HOURS');
+  assert.equal(monDec07Shop.title, 'Fermé');
+  assert.equal(calculateAvailability(sunDec13, scheduleExceptionWeek, [], undefined, tz, 'fr', 'person').status, 'OFF_HOURS');
 
   // Exceptional Monday 14/12 at 10:00 without meetings -> AVAILABLE
   const monDec14Morning = createDateInTimezone('2026-12-14', '10:00', tz);

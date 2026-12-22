@@ -4,6 +4,7 @@
  */
 
 import {
+  addDaysToDateStr,
   formatTimeShort,
   getNextWorkStart,
   getZonedDateParts,
@@ -18,7 +19,7 @@ import {
   type UserProfile,
 } from './availability.ts';
 
-export type OutlookOooTrigger = 'holiday' | 'off_hours' | 'lunch' | 'busy' | 'dnd';
+export type OutlookOooTrigger = 'holiday' | 'day_off' | 'off_hours' | 'lunch' | 'busy' | 'dnd';
 export type OutlookExternalAudience = 'none' | 'contactsOnly' | 'all';
 export type OutlookDeliveryMode = 'graph' | 'powerautomate' | 'imap';
 export type OutlookBusyFilter = 'all' | 'all_day' | 'min_hours';
@@ -102,7 +103,7 @@ Best regards,
 export const DEFAULT_OUTLOOK_OOO_CONFIG: OutlookOooConfig = {
   enabled: false,
   deliveryMode: 'graph',
-  triggers: ['holiday'],
+  triggers: ['holiday', 'day_off'],
   busyFilter: 'all',
   busyMinHours: 4,
   template: DEFAULT_OUTLOOK_OOO_TEMPLATE_FR,
@@ -112,6 +113,7 @@ export const DEFAULT_OUTLOOK_OOO_CONFIG: OutlookOooConfig = {
 
 const VALID_TRIGGERS = new Set<OutlookOooTrigger>([
   'holiday',
+  'day_off',
   'off_hours',
   'lunch',
   'busy',
@@ -373,11 +375,12 @@ export function resolveOutlookOooConfigFromEnv(
 }
 
 export function mapAvailabilityStatusToTrigger(
-  status: AvailabilityStatus
+  status: AvailabilityStatus,
+  isWeekdayDayOff?: boolean
 ): OutlookOooTrigger | null {
   switch (status) {
     case 'HOLIDAY':
-      return 'holiday';
+      return isWeekdayDayOff ? 'day_off' : 'holiday';
     case 'OFF_HOURS':
       return 'off_hours';
     case 'LUNCH':
@@ -474,12 +477,33 @@ export function shouldTriggerOutlookOoo(
     timeZone?: string;
   }
 ): { active: boolean; matchedTrigger: OutlookOooTrigger | null } {
-  const trigger = mapAvailabilityStatusToTrigger(availability.status);
+  const trigger = mapAvailabilityStatusToTrigger(availability.status, availability.isWeekdayDayOff);
   if (!config.enabled || !trigger) {
     return { active: false, matchedTrigger: null };
   }
   if (!config.triggers.includes(trigger)) {
     return { active: false, matchedTrigger: null };
+  }
+
+  // Stop activating holiday / day_off auto-reply once the end of the day preceding return has passed
+  // (e.g. Monday off, Tuesday work starts 08:30 -> auto-reply shuts off starting Monday 17:30).
+  if ((trigger === 'holiday' || trigger === 'day_off') && context) {
+    const timeZone = context.timeZone || context.schedule.timezone || 'Europe/Paris';
+    const nextReturnDate =
+      availability.nextChangeDate && availability.nextChangeDate.getTime() > context.now.getTime()
+        ? availability.nextChangeDate
+        : getNextWorkStart(context.now, context.schedule, timeZone, context.events).date;
+    if (nextReturnDate && !isNaN(nextReturnDate.getTime())) {
+      const returnParts = getZonedDateParts(nextReturnDate, timeZone);
+      const returnDateStr = `${returnParts.year}-${String(returnParts.month).padStart(2, '0')}-${String(returnParts.day).padStart(2, '0')}`;
+      const eveDateStr = addDaysToDateStr(returnDateStr, -1);
+      const eveSchedule = getEffectiveDaySchedule(eveDateStr, context.schedule);
+      const eveEndStr = eveSchedule.end?.trim() || '18:00';
+      const eveCutoff = createDateInTimezone(eveDateStr, eveEndStr, timeZone);
+      if (!isNaN(eveCutoff.getTime()) && context.now.getTime() >= eveCutoff.getTime()) {
+        return { active: false, matchedTrigger: null };
+      }
+    }
   }
 
   if (trigger === 'busy' && config.busyFilter !== 'all') {

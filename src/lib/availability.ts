@@ -289,6 +289,7 @@ export interface AvailabilityResult {
   todayAppointmentsCount?: number; // Busy appointments strictly on the current local day [00:00, 24:00)
   todayAllDayAppointmentsCount?: number; // Subset of todayAppointmentsCount lasting all day or full workday
   activeCalendarLabel?: string; // Label(s) of calendar(s) causing current BUSY state
+  isWeekdayDayOff?: boolean; // True when a non-working weekday (Mon-Fri) in person mode is treated as HOLIDAY ("Jour off")
 }
 
 export interface AnonymizedSlot {
@@ -1166,7 +1167,7 @@ function formatZonedDateStr(date: Date, timeZone: string): string {
   return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
 }
 
-function addDaysToDateStr(dateStr: string, days: number): string {
+export function addDaysToDateStr(dateStr: string, days: number): string {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days));
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
@@ -2407,18 +2408,20 @@ export function calculateAvailability(
   // 2. Check if today is a working day (honoring exceptional openings over base weekday disabled state)
   if (!daySchedule.enabled) {
     const nextStart = getNextWorkStart(now, effectiveSchedule, timeZone, [], sortedEvents, resolvedLang);
+    const isWeekdayDayOff = resolvedMode === 'person' && currentDay >= 1 && currentDay <= 5;
     return {
-      status: 'OFF_HOURS',
+      status: isWeekdayDayOff ? 'HOLIDAY' : 'OFF_HOURS',
       state: 'off',
       badgeColor: '#64748B',
       dotColor: '#475569',
-      title: offHoursTitle,
+      title: isWeekdayDayOff ? (isEn ? 'Day off' : 'Jour off') : offHoursTitle,
       subtitle: `${isEn ? 'Back' : 'Reprise'} ${nextStart.text}`,
       isWorkTime: false,
       nextFreeTime: nextStart.text,
       nextChangeDate: nextStart.date,
       todayAppointmentsCount,
       todayAllDayAppointmentsCount,
+      ...(isWeekdayDayOff ? { isWeekdayDayOff: true } : {}),
     };
   }
 

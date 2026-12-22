@@ -602,3 +602,187 @@ test('normalizeEnvOutlookTemplate repairs triple-escaped Vercel HTML quotes and 
   assert.ok(reMatch && reMatch[1].startsWith('b64:'));
   assert.equal(resolveOutlookOooConfigFromEnv({ OUTLOOK_OOO_TEMPLATE: reMatch[1] }).template, repaired);
 });
+
+test('day_off trigger activates on non-working weekday in person mode independently from holiday', () => {
+  const monDayOff = new Date('2026-12-21T10:00:00+01:00'); // Monday disabled in BASE_SCHEDULE
+  const availMon = calculateAvailability(monDayOff, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  assert.equal(availMon.status, 'HOLIDAY');
+  assert.equal(availMon.isWeekdayDayOff, true);
+
+  // day_off enabled -> active with matchedTrigger: 'day_off'
+  const resDayOffOnly = buildGraphAutomaticRepliesPayload({
+    now: monDayOff,
+    availability: availMon,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['day_off'] },
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resDayOffOnly.shouldBeActive, true);
+  assert.equal(resDayOffOnly.matchedTrigger, 'day_off');
+
+  // holiday only (without day_off) -> inactive on regular weekday off
+  const resHolidayOnly = buildGraphAutomaticRepliesPayload({
+    now: monDayOff,
+    availability: availMon,
+    schedule: BASE_SCHEDULE,
+    events: [],
+    profile: { name: 'Claire' },
+    config: { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['holiday'] },
+    timeZone: 'Europe/Paris',
+  });
+  assert.equal(resHolidayOnly.shouldBeActive, false);
+  assert.equal(resHolidayOnly.matchedTrigger, null);
+
+  // Explicit [Congés] closure triggers 'holiday' (NOT 'day_off')
+  const wedClosure = new Date('2026-12-16T10:00:00+01:00');
+  const holidayEvents: CalendarEvent[] = [
+    {
+      id: 'h-wed',
+      title: '[Congés]',
+      start: '2026-12-16T00:00:00+01:00',
+      end: '2026-12-17T00:00:00+01:00',
+      isAllDay: true,
+      allDayStartDate: '2026-12-16',
+      allDayEndDate: '2026-12-17',
+      isBusy: true,
+    },
+  ];
+  const { schedule: remSch, events: remEvt } = applyCalendarScheduleDirectives(BASE_SCHEDULE, holidayEvents, 'Europe/Paris');
+  const availWed = calculateAvailability(wedClosure, remSch, remEvt, undefined, 'Europe/Paris', 'fr', 'person');
+  assert.equal(availWed.status, 'HOLIDAY');
+  assert.equal(availWed.isWeekdayDayOff, undefined);
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: wedClosure,
+      availability: availWed,
+      schedule: remSch,
+      events: remEvt,
+      profile: { name: 'Claire' },
+      config: { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['day_off'] },
+      timeZone: 'Europe/Paris',
+    }).shouldBeActive,
+    false
+  );
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: wedClosure,
+      availability: availWed,
+      schedule: remSch,
+      events: remEvt,
+      profile: { name: 'Claire' },
+      config: { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['holiday'] },
+      timeZone: 'Europe/Paris',
+    }).matchedTrigger,
+    'holiday'
+  );
+});
+
+test('holiday and day_off auto-replies shut off at the end of the day preceding return', () => {
+  // Monday 21/12 is day_off (08:30-17:30 reference), Tuesday 22/12 is working (08:30-17:30)
+  const mon1729 = new Date('2026-12-21T17:29:00+01:00');
+  const mon1730 = new Date('2026-12-21T17:30:00+01:00');
+  const mon2000 = new Date('2026-12-21T20:00:00+01:00');
+  const avail1729 = calculateAvailability(mon1729, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  const avail1730 = calculateAvailability(mon1730, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+  const avail2000 = calculateAvailability(mon2000, BASE_SCHEDULE, [], undefined, 'Europe/Paris', 'fr', 'person');
+
+  const cfgDayOff = { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['day_off' as const] };
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: mon1729,
+      availability: avail1729,
+      schedule: BASE_SCHEDULE,
+      events: [],
+      profile: { name: 'Claire' },
+      config: cfgDayOff,
+      timeZone: 'Europe/Paris',
+    }).shouldBeActive,
+    true
+  );
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: mon1730,
+      availability: avail1730,
+      schedule: BASE_SCHEDULE,
+      events: [],
+      profile: { name: 'Claire' },
+      config: cfgDayOff,
+      timeZone: 'Europe/Paris',
+    }).shouldBeActive,
+    false
+  );
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: mon2000,
+      availability: avail2000,
+      schedule: BASE_SCHEDULE,
+      events: [],
+      profile: { name: 'Claire' },
+      config: cfgDayOff,
+      timeZone: 'Europe/Paris',
+    }).payload.status,
+    'disabled'
+  );
+
+  // Multi-day leave Tue 22/12 - Wed 23/12 (return Thu 24/12 08:30):
+  // Tue 20:00 stays ACTIVE; Wed 17:29 stays ACTIVE; Wed 17:30 SHUTS OFF.
+  const leaveEvents: CalendarEvent[] = [
+    {
+      id: 'leave-2d',
+      title: '[Congés]',
+      start: '2026-12-22T00:00:00+01:00',
+      end: '2026-12-24T00:00:00+01:00',
+      isAllDay: true,
+      allDayStartDate: '2026-12-22',
+      allDayEndDate: '2026-12-24',
+      isBusy: true,
+    },
+  ];
+  const { schedule: sch, events: evts } = applyCalendarScheduleDirectives(BASE_SCHEDULE, leaveEvents, 'Europe/Paris');
+  const cfgHoliday = { ...DEFAULT_OUTLOOK_OOO_CONFIG, enabled: true, triggers: ['holiday' as const] };
+
+  const tue2000 = new Date('2026-12-22T20:00:00+01:00');
+  const wed1729 = new Date('2026-12-23T17:29:00+01:00');
+  const wed1730 = new Date('2026-12-23T17:30:00+01:00');
+
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: tue2000,
+      availability: calculateAvailability(tue2000, sch, evts, undefined, 'Europe/Paris', 'fr', 'person'),
+      schedule: sch,
+      events: evts,
+      profile: { name: 'Claire' },
+      config: cfgHoliday,
+      timeZone: 'Europe/Paris',
+    }).shouldBeActive,
+    true
+  );
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: wed1729,
+      availability: calculateAvailability(wed1729, sch, evts, undefined, 'Europe/Paris', 'fr', 'person'),
+      schedule: sch,
+      events: evts,
+      profile: { name: 'Claire' },
+      config: cfgHoliday,
+      timeZone: 'Europe/Paris',
+    }).shouldBeActive,
+    true
+  );
+  assert.equal(
+    buildGraphAutomaticRepliesPayload({
+      now: wed1730,
+      availability: calculateAvailability(wed1730, sch, evts, undefined, 'Europe/Paris', 'fr', 'person'),
+      schedule: sch,
+      events: evts,
+      profile: { name: 'Claire' },
+      config: cfgHoliday,
+      timeZone: 'Europe/Paris',
+    }).shouldBeActive,
+    false
+  );
+});
+
+

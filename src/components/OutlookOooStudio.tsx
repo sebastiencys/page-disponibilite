@@ -120,12 +120,17 @@ const TRIGGER_OPTIONS: Array<{
   {
     id: 'holiday',
     label: 'Congés / Jours fériés',
-    desc: 'Événements [Congés], fermeture exceptionnelle ou jours off',
+    desc: 'Événements [Congés], [Férié] ou fermetures (coupé dès la fin de la veille de reprise)',
+  },
+  {
+    id: 'day_off',
+    label: 'Jours off',
+    desc: 'Jours de semaine non travaillés (coupé dès la fin de la veille de reprise)',
   },
   {
     id: 'off_hours',
     label: 'Hors horaires & Week-end',
-    desc: 'En dehors des plages d’ouverture ou jours de fermeture hebdomadaires',
+    desc: 'Soirs, matins ou week-ends hors plages d’ouverture',
   },
   {
     id: 'lunch',
