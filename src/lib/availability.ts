@@ -43,11 +43,18 @@ export function getAvailableLabel(mode: ProfileMode = 'person', lang: AppLang = 
   return lang === 'en' ? 'Available' : 'Disponible';
 }
 
-export function getOffDayLabel(mode: ProfileMode = 'person', lang: AppLang = 'fr'): string {
+export function getOffDayLabel(
+  mode: ProfileMode = 'person',
+  lang: AppLang = 'fr',
+  dayOfWeek?: DayOfWeek
+): string {
   if (mode === 'shop') {
     return lang === 'en' ? 'Closed' : 'Fermé';
   }
-  return lang === 'en' ? 'Off' : 'Repos';
+  if (dayOfWeek === 0 || dayOfWeek === 6) {
+    return lang === 'en' ? 'Weekend' : 'Week-end';
+  }
+  return 'Off';
 }
 
 export function getScheduleHeadingLabel(mode: ProfileMode = 'person', lang: AppLang = 'fr'): string {

@@ -120,7 +120,6 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
   const contactEmail = sanitizeOptionalContactField(profile.email);
   const bookingHref = sanitizeOptionalContactField(profile.bookingUrl);
   const hasPrimaryContactCta = Boolean(bookingHref || contactEmail);
-  const offDayLabel = getOffDayLabel(profile.mode, lang);
   const scheduleHeading = getScheduleHeadingLabel(profile.mode, lang);
 
   const todayRdvLabel = formatTodayAppointmentsLabel(
@@ -782,7 +781,7 @@ export const PublicStatusPage: React.FC<PublicStatusPageProps> = ({
                     </span>
                   ) : (
                     <span className="text-slate-400 dark:text-slate-500 italic">
-                      {offDayLabel}
+                      {getOffDayLabel(profile.mode, lang, day)}
                     </span>
                   )}
                 </div>

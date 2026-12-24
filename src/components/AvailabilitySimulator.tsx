@@ -11,6 +11,7 @@ import {
   Copy,
   Check,
   ExternalLink,
+  ChevronDown,
   ChevronRight,
   Briefcase,
   Coffee,
@@ -133,6 +134,7 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
     calendarLabel?: string;
   }
 
+  const [isSandboxExpanded, setIsSandboxExpanded] = useState<boolean>(false);
   const [sandboxTab, setSandboxTab] = useState<SandboxRuleTab>('opening');
   const [sandboxOpenings, setSandboxOpenings] = useState<OpeningPeriod[]>([]);
   const [sandboxClosures, setSandboxClosures] = useState<ClosurePeriod[]>([]);
@@ -607,10 +609,6 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
         <div className="absolute right-0 top-0 -mt-10 -mr-10 w-80 h-80 rounded-full bg-indigo-500/10 blur-3xl pointer-events-none" />
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
-              <Sliders className="w-3.5 h-3.5 text-indigo-300" />
-              <span>Simulateur & Prévisualisation Temps Réel</span>
-            </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
               Simulateur de Disponibilité
             </h1>
@@ -863,38 +861,67 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
       </div>
 
       {/* Sandbox: Temporary Date Exceptions & Test Meetings */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-xs space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-start gap-3">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setIsSandboxExpanded(prev => !prev)}
+            aria-expanded={isSandboxExpanded}
+            className="flex items-start gap-3 text-left flex-1 min-w-0 cursor-pointer group"
+          >
             <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <FlaskConical className="w-4.5 h-4.5" />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Bac à sable : exceptions de dates &amp; réunions de test
-              </h2>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                  Bac à sable : exceptions de dates &amp; réunions de test
+                </h2>
+                {hasSandboxRules && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 tabular-nums">
+                    {sandboxOpenings.length + sandboxClosures.length + sandboxEvents.length} active(s)
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Simulez un jour travaillé exceptionnel, un jour off ou un événement d’agenda (y compris avec les balises <code className="font-mono">[Travail]</code> / <code className="font-mono">[Congés]</code> / <code className="font-mono">[Off]</code>) sans modifier votre serveur. Les réunions réelles gardent toujours la priorité au 1er plan.
               </p>
             </div>
-          </div>
+          </button>
 
-          {hasSandboxRules && (
+          <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+            {hasSandboxRules && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSandboxOpenings([]);
+                  setSandboxClosures([]);
+                  setSandboxEvents([]);
+                  setSandboxError(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/50 text-slate-700 dark:text-slate-200 hover:text-red-700 dark:hover:text-red-300 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Tout effacer</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setSandboxOpenings([]);
-                setSandboxClosures([]);
-                setSandboxEvents([]);
-                setSandboxError(null);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/50 text-slate-700 dark:text-slate-200 hover:text-red-700 dark:hover:text-red-300 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+              onClick={() => setIsSandboxExpanded(prev => !prev)}
+              aria-expanded={isSandboxExpanded}
+              aria-label={isSandboxExpanded ? 'Replier le bac à sable' : 'Déplier le bac à sable'}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Tout effacer</span>
+              <span>{isSandboxExpanded ? 'Replier' : 'Déplier'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${isSandboxExpanded ? 'rotate-180' : ''}`}
+              />
             </button>
-          )}
+          </div>
         </div>
+
+        {isSandboxExpanded && (
+        <div className="space-y-5 pt-4 mt-4 border-t border-slate-100 dark:border-slate-800">
 
         {envCalendars.some(c => c.ok && c.looksFreeBusyOnly) && (
           <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 leading-relaxed">
@@ -1074,7 +1101,9 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
             <div className="sm:col-span-4 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  {sandboxTab === 'opening' ? 'Horaires d’ouverture' : 'Plage horaire'}
+                  {sandboxTab === 'opening' && simMode === 'shop'
+                    ? 'Horaires d’ouverture'
+                    : 'Plage horaire'}
                 </span>
                 {sandboxTab === 'event' && (
                   <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
@@ -1270,6 +1299,8 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
             )}
           </div>
         )}
+        </div>
+        )}
       </div>
 
       {/* Status Diagnostic Card */}
@@ -1376,8 +1407,8 @@ export const AvailabilitySimulator: React.FC<AvailabilitySimulatorProps> = ({
                 : daySchedule.enabled
                 ? `${daySchedule.start} - ${daySchedule.end}`
                 : simMode === 'shop'
-                ? getOffDayLabel('shop', 'fr')
-                : `${getOffDayLabel('person', 'fr')} (Jour non travaillé)`}
+                ? getOffDayLabel('shop', 'fr', simulatedParts.dayOfWeek)
+                : `${getOffDayLabel('person', 'fr', simulatedParts.dayOfWeek)} (Jour non travaillé)`}
             </span>
           </div>
           <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1">

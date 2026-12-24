@@ -908,10 +908,18 @@ test('supports profile mode (person vs shop), optional contact sanitization, and
   assert.equal(getAvailableLabel('shop', 'fr'), 'Ouvert');
   assert.equal(getAvailableLabel('shop', 'en'), 'Open');
 
-  assert.equal(getOffDayLabel('person', 'fr'), 'Repos');
+  assert.equal(getOffDayLabel('person', 'fr'), 'Off');
+  assert.equal(getOffDayLabel('person', 'fr', 1), 'Off');
+  assert.equal(getOffDayLabel('person', 'fr', 6), 'Week-end');
+  assert.equal(getOffDayLabel('person', 'fr', 0), 'Week-end');
   assert.equal(getOffDayLabel('person', 'en'), 'Off');
+  assert.equal(getOffDayLabel('person', 'en', 1), 'Off');
+  assert.equal(getOffDayLabel('person', 'en', 6), 'Weekend');
+  assert.equal(getOffDayLabel('person', 'en', 0), 'Weekend');
   assert.equal(getOffDayLabel('shop', 'fr'), 'Fermé');
+  assert.equal(getOffDayLabel('shop', 'fr', 6), 'Fermé');
   assert.equal(getOffDayLabel('shop', 'en'), 'Closed');
+  assert.equal(getOffDayLabel('shop', 'en', 0), 'Closed');
 
   assert.equal(sanitizeOptionalContactField(null), '');
   assert.equal(sanitizeOptionalContactField(undefined), '');

@@ -195,7 +195,7 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                       </div>
                     ) : (
                       <span className="text-xs text-slate-400 dark:text-slate-500 font-medium italic">
-                        {getOffDayLabel(profileMode, 'fr')}
+                        {getOffDayLabel(profileMode, 'fr', key)}
                       </span>
                     )}
                   </div>

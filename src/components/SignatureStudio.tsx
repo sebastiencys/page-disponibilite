@@ -547,8 +547,8 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     label: 'Pill Moderne',
                     size: pillDimLabel,
                     desc: isShopMode
-                      ? 'Statut + horaire (+ réservations du jour si > 0)'
-                      : 'Statut + horaire (+ RDV du jour si > 0)',
+                      ? 'Statut + Horaires (+ réservations du jour)'
+                      : 'Statut + Horaires (+ RDV du jour)',
                     badge: hasTodayRdvs ? '💊 3 Lignes' : '💊 2 Lignes',
                     bgPreview: 'rounded-full h-4 bg-emerald-100 border border-emerald-400 flex items-center px-1.5 gap-1',
                   },
@@ -557,8 +557,8 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     label: 'Signature Complète',
                     size: sigDimLabel,
                     desc: isShopMode
-                      ? 'Avatar + Nom + Statut (+ réservations du jour si > 0)'
-                      : 'Avatar + Nom + Statut (+ RDV du jour si > 0)',
+                      ? 'Avatar + Coordonnées + Statut + Horaires (+ réservations du jour)'
+                      : 'Avatar + Coordonnées + Statut + Horaires (+ RDV du jour)',
                     badge: '👤 Tout-en-un',
                     bgPreview: 'rounded-md h-7 bg-slate-100 border border-slate-300 p-1 flex items-center gap-1.5',
                   },
@@ -567,8 +567,8 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     label: 'Carte Compacte',
                     size: cardDimLabel,
                     desc: isShopMode
-                      ? 'Widget encadré avec statut & réservations du jour'
-                      : 'Widget encadré avec statut & RDV du jour',
+                      ? 'Widget encadré avec Statut + Horaires (+ réservations du jour)'
+                      : 'Widget encadré avec Statut + Horaires (+ RDV du jour)',
                     badge: '🗂️ Widget',
                     bgPreview: 'rounded-md h-6 bg-slate-100 border border-slate-300 p-1 flex flex-col justify-between',
                   },
@@ -577,8 +577,8 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                     label: 'Point Minimaliste',
                     size: dotDimLabel,
                     desc: isShopMode
-                      ? 'Rond discret + pastille réservations du jour si > 0'
-                      : 'Rond discret + pastille RDV du jour si > 0',
+                      ? 'Rond discret (+ pastille réservations du jour)'
+                      : 'Rond discret (+ pastille RDV du jour)',
                     badge: hasTodayRdvs ? `🟢 + ${todayCount}` : '🟢 36px',
                     bgPreview: 'w-5 h-5 rounded-full bg-emerald-500 ring-2 ring-emerald-300 mx-auto my-1',
                   },
@@ -1306,7 +1306,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-semibold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
-                    Option 4 : API JSON (Informations en version texte)
+                    Option 4 : API JSON
                   </div>
                   <div className="flex items-center gap-2">
                     <a
@@ -1325,12 +1325,12 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
                       {copiedFormat === 'json' ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          URL JSON copiée !
+                          URL copiée !
                         </>
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          Copier l'URL JSON
+                          Copier l'URL
                         </>
                       )}
                     </button>
