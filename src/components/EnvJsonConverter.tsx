@@ -236,25 +236,6 @@ export const EnvJsonConverter: React.FC<EnvJsonConverterProps> = ({
                         </>
                       )}
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(conversion.minifiedValue, 'value')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                      title="Copier uniquement la valeur JSON minifiée (pour l'interface Vercel)"
-                    >
-                      {copiedTarget === 'value' ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          <span>Valeur copiée !</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                          <span>Copier la valeur seule (Vercel)</span>
-                        </>
-                      )}
-                    </button>
                   </div>
                 </div>
               )}

@@ -824,7 +824,7 @@ export const SignatureStudio: React.FC<SignatureStudioProps> = ({
 
             <EnvJsonConverter
               envVarName="PERSONAL_JSON"
-              title="Exporter ou convertir le profil (.env / Vercel)"
+              title="Exporter ou convertir le profil"
               description="Collez le contenu de votre fichier personal.json pour le transformer en PERSONAL_JSON, ou basculez vers les variables unitaires PROFILE_*."
               currentObject={profile}
               granularEnvOutput={granularProfileEnvOutput}

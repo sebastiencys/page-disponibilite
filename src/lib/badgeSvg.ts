@@ -502,7 +502,6 @@ export function renderBadgeSvg(
   <!-- Header row: Dot + Name + Right Tag -->
   <circle cx="22" cy="20" r="4.5" fill="${dotColor}"/>
   <text x="34" y="24" font-size="14.5" font-weight="700" fill="${textPrimary}" letter-spacing="-0.01em">${safeName}</text>
-  <text x="362" y="23" text-anchor="end" font-size="11" font-weight="600" fill="${textSecondary}">${isEn ? 'Live availability' : 'Disponibilité en direct'}</text>
 
   <!-- Inner Status Container (Multiligne) -->
   <rect x="14" y="36" width="352" height="${innerH}" rx="10" fill="${badgeColor}" fill-opacity="0.12" stroke="${badgeColor}" stroke-opacity="0.28" stroke-width="1.2"/>

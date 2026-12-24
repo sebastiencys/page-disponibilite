@@ -12,6 +12,7 @@ import {
   FileCode,
   CalendarOff,
   CalendarCheck2,
+  X,
 } from 'lucide-react';
 import {
   getEffectiveLunchBreak,
@@ -73,6 +74,8 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [showIcsHelp, setShowIcsHelp] = useState(false);
   const syncStatusTimeoutRef = useRef<number | null>(null);
+  const icsHelpCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const icsHelpPrevFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -81,6 +84,32 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!showIcsHelp) return;
+    icsHelpPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = window.setTimeout(() => {
+      icsHelpCloseButtonRef.current?.focus();
+    }, 0);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowIcsHelp(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+      icsHelpPrevFocusRef.current?.focus();
+    };
+  }, [showIcsHelp]);
 
   const granularEnvOutput = useMemo(
     () => convertScheduleToGranularEnv(schedule, schedule.timezone),
@@ -159,7 +188,7 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
 
             <EnvJsonConverter
               envVarName="SCHEDULE_JSON"
-              title="Exporter ou convertir les horaires (.env / Vercel)"
+              title="Exporter ou convertir les horaires"
               description="Collez votre fichier schedule.json (même multi-lignes) pour le compresser en SCHEDULE_JSON, ou basculez vers l'export granulaire SCHEDULE_*."
               currentObject={staticScheduleForEnv}
               granularEnvOutput={granularEnvOutput}
@@ -448,11 +477,11 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <LinkIcon className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                Lien de Calendrier Secret (iCal / Webcal)
+                Lien de Calendrier (iCal / Webcal)
               </h2>
               <button
                 type="button"
-                onClick={() => setShowIcsHelp(!showIcsHelp)}
+                onClick={() => setShowIcsHelp(true)}
                 className="text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 flex items-center gap-1 font-medium cursor-pointer shrink-0"
               >
                 <HelpCircle className="w-3.5 h-3.5" />
@@ -481,7 +510,7 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                 <code className="font-mono">[Congés] Formation</code>). Pour afficher un titre public sur un RDV occupé : <code className="font-mono">[Formation] Expert médical</code>, <code className="font-mono">[RDV] RDV famille</code> (sans crochets, rien n&apos;est exposé). Liste complète dans <strong>Guide &amp; Astuces</strong>.
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Important : les balises texte nécessitent un flux iCal avec titres visibles (Google : <strong>Adresse secrète au format iCal</strong> ; Outlook/M365 : <strong>« Peut afficher les titres et les emplacements »</strong> ou <strong>« tous les détails »</strong>). Si votre organisation masque les titres (« Disponible/Occupé » uniquement), vous pouvez utiliser côté Outlook les statuts <strong>« Travaille ailleurs »</strong> (jour normalement off) et <strong>« Absent(e) du bureau »</strong> (jour de congé).
+                Important : les balises texte nécessitent un flux iCal avec titres visibles. Si votre organisation masque les titres (« Disponible/Occupé » uniquement), vous pouvez utiliser côté Outlook les statuts <strong>« Travaille ailleurs »</strong> (jour normalement off) et <strong>« Absent(e) du bureau »</strong> (jour de congé).
               </p>
             </div>
 
@@ -496,12 +525,9 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
                     <div className="font-bold text-sm text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5">
                       <Lock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                       {envCalendars.length > 1
-                        ? `${envCalendars.length} agendas protégés via variables d'environnement`
-                        : "Lien d'agenda 100% protégé côté serveur"}
+                        ? `${envCalendars.length} agendas`
+                        : "Lien d'agenda"}
                     </div>
-                    <p className="text-xs text-emerald-800 dark:text-emerald-300 mt-1 leading-relaxed">
-                      Les adresses secrètes restent dans votre <code className="font-mono">.env</code> (ou Vercel) et sont <strong>totalement invisibles</strong> côté navigateur.
-                    </p>
                   </div>
                 </div>
 
@@ -638,33 +664,85 @@ export const CalendarSchedule: React.FC<CalendarScheduleProps> = ({
               </div>
             )}
 
-            {showIcsHelp && (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 space-y-3 mt-2">
-                <div className="space-y-1.5">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    Google Calendar :
-                  </div>
-                  <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1">
-                    <li>Ouvrez Google Calendar &gt; <strong>⋮</strong> à côté de votre agenda &gt; <strong>Paramètres et partage</strong>.</li>
-                    <li>Dans <strong>Intégrer l'agenda</strong>, copiez <strong>« Adresse secrète au format iCal »</strong>.</li>
-                  </ol>
-                </div>
-                <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    Outlook / Microsoft 365 :
-                  </div>
-                  <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1">
-                    <li>Ouvrez Outlook Web &gt; <strong>Paramètres</strong> &gt; <strong>Calendrier</strong> &gt; <strong>Calendriers partagés</strong> &gt; <strong>Publier un calendrier</strong>.</li>
-                    <li>Sélectionnez votre calendrier et l’autorisation <strong>« Peut afficher tous les détails »</strong> (ou <strong>« Peut afficher les titres et les emplacements »</strong>) pour que <code className="font-mono">[Travail]</code> / <code className="font-mono">[Off]</code> soient lus, puis copiez le lien <strong>ICS</strong> dans <code className="font-mono">CALENDAR_ICS_URL</code>.</li>
-                  </ol>
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
+
+      {showIcsHelp && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          onClick={() => setShowIcsHelp(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ics-help-modal-title"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <HelpCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2
+                    id="ics-help-modal-title"
+                    className="text-base font-bold text-slate-900 dark:text-slate-100"
+                  >
+                    Où trouver mon lien iCal (.ics) ?
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Google Calendar et Outlook / Microsoft 365
+                  </p>
+                </div>
+              </div>
+              <button
+                ref={icsHelpCloseButtonRef}
+                type="button"
+                onClick={() => setShowIcsHelp(false)}
+                aria-label="Fermer la fenêtre d'aide"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 space-y-4">
+              <div className="space-y-1.5">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  Google Calendar :
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1 leading-relaxed">
+                  <li>Ouvrez Google Calendar &gt; <strong>⋮</strong> à côté de votre agenda &gt; <strong>Paramètres et partage</strong>.</li>
+                  <li>Dans <strong>Intégrer l&apos;agenda</strong>, copiez <strong>« Adresse secrète au format iCal »</strong>.</li>
+                </ol>
+              </div>
+              <div className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-slate-700">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  Outlook / Microsoft 365 :
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300 ml-1 leading-relaxed">
+                  <li>Ouvrez Outlook Web &gt; <strong>Paramètres</strong> &gt; <strong>Calendrier</strong> &gt; <strong>Calendriers partagés</strong> &gt; <strong>Publier un calendrier</strong>.</li>
+                  <li>Sélectionnez votre calendrier et l’autorisation <strong>« Peut afficher tous les détails »</strong> (ou <strong>« Peut afficher les titres et les emplacements »</strong>) pour que <code className="font-mono">[Travail]</code> / <code className="font-mono">[Off]</code> soient lus, puis copiez le lien <strong>ICS</strong> dans <code className="font-mono">CALENDAR_ICS_URL</code>.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowIcsHelp(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-indigo-600 hover:bg-indigo-600 dark:hover:bg-indigo-500 text-white transition-colors cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
