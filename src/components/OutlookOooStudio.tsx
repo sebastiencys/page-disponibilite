@@ -166,7 +166,7 @@ const DELIVERY_MODES: Array<{
   {
     id: 'powerautomate',
     title: 'Power Automate',
-    subtitle: 'Microsoft 365 (RSS gratuit ou HTTP)',
+    subtitle: 'Microsoft 365 (RSS ou HTTP)',
   },
   {
     id: 'graph',
@@ -1288,7 +1288,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Utilise le connecteur gratuit <strong>RSS</strong> de Power Automate (pour lire votre statut) et l&apos;action <strong>Office 365 Outlook → Envoyer une requête HTTP</strong> (<code className="font-mono">me/mailboxSettings</code>) pour activer ou couper votre <strong>vrai répondeur automatique Outlook</strong>.
+                        Utilise le connecteur <strong>RSS</strong> de Power Automate (pour lire votre statut) et l&apos;action <strong>Office 365 Outlook → Envoyer une requête HTTP</strong> (<code className="font-mono">me/mailboxSettings</code>) pour activer ou couper votre <strong>répondeur automatique Outlook</strong>.
                       </p>
 
                       {!rssFeed.configured && (
@@ -1403,23 +1403,27 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     })()}
 
                     {/* Collapsible RSS Step-by-Step Guide */}
-                    <div className="border-t border-slate-100 dark:border-slate-800 pt-2">
+                    <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 text-xs text-sky-950 dark:text-sky-100">
                       <button
                         type="button"
                         onClick={() => setShowRssGuide(v => !v)}
                         aria-expanded={showRssGuide}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                        className="w-full flex items-center gap-1.5 font-semibold text-left hover:underline cursor-pointer"
                       >
-                        {showRssGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        {showRssGuide ? (
+                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         <span>Tutoriel Power Automate gratuit (4 étapes)</span>
                       </button>
                       {showRssGuide && (
-                        <ol className="mt-2.5 list-decimal list-inside space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        <ol className="mt-2.5 list-decimal list-inside space-y-2.5 text-sky-900/90 dark:text-sky-200/90 leading-relaxed">
                         <li>
                           <strong>Déclencheur :</strong> dans <strong>make.powerautomate.com</strong>, créez un <strong>Flux cloud planifié</strong> (ex. toutes les <strong>15 minutes</strong>).
                         </li>
                         <li>
-                          <strong>Lire DispoLive (connecteur gratuit) :</strong> ajoutez l&apos;action <strong>RSS → Répertorier tous les éléments de flux RSS</strong> et collez l&apos;<strong>URL du flux RSS secret</strong> ci-dessus.
+                          <strong>Lire DispoLive :</strong> ajoutez l&apos;action <strong>RSS → Répertorier tous les éléments de flux RSS</strong> et collez l&apos;<strong>URL du flux RSS secret</strong> ci-dessus.
                         </li>
                         <li>
                           <strong>Condition :</strong> ajoutez <strong>Contrôle → Condition</strong>. À gauche, choisissez le contenu dynamique <strong>Titre du flux</strong> (<code className="font-mono">title</code>) · au milieu <strong>est égal à</strong> · à droite, tapez <code className="font-mono font-bold">OOO_ON</code> (<em>Power Automate ajoute automatiquement une boucle « Pour chaque »</em>).
@@ -1518,12 +1522,9 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
                       API JSON (action HTTP)
                     </span>
-                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300">
-                      Premium requis
-                    </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Répond instantanément à chaque e-mail reçu via l&apos;action générique <strong>HTTP</strong> (nécessite une licence Power Automate Premium).
+                    Répond instantanément à chaque e-mail reçu via l&apos;action <strong>HTTP</strong>.
                   </p>
                   <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -1611,18 +1612,22 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                 )}
 
                 {/* Collapsible Power Automate Step-by-Step Guide */}
-                <div className="border-t border-slate-100 dark:border-slate-800 pt-2">
+                <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 text-xs text-sky-950 dark:text-sky-100">
                   <button
                     type="button"
                     onClick={() => setShowPowerAutomateGuide(v => !v)}
                     aria-expanded={showPowerAutomateGuide}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                    className="w-full flex items-center gap-1.5 font-semibold text-left hover:underline cursor-pointer"
                   >
-                    {showPowerAutomateGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    {showPowerAutomateGuide ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
                     <span>Tutoriel Power Automate détaillé (5 étapes)</span>
                   </button>
                   {showPowerAutomateGuide && (
-                    <div className="mt-3 space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    <div className="mt-2.5 space-y-3 text-sky-900/90 dark:text-sky-200/90 leading-relaxed">
                       <ol className="list-decimal list-inside space-y-2.5">
                         <li>
                           <strong>Déclencheur :</strong> dans <strong>make.powerautomate.com</strong>, créez un flux cloud automatisé avec <strong>Outlook Office 365 → Lors de l&apos;arrivée d&apos;un nouvel e-mail (V3)</strong>.
@@ -1789,18 +1794,25 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                   <code className="block text-xs font-mono text-slate-800 dark:text-slate-200 break-all select-all">
                     {displayRedirectUri}
                   </code>
+                </div>
 
+                {/* Separate collapsible Azure Entra ID setup guide */}
+                <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 text-xs text-sky-950 dark:text-sky-100">
                   <button
                     type="button"
                     onClick={() => setShowAzureGuide(v => !v)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer pt-1"
+                    aria-expanded={showAzureGuide}
+                    className="w-full flex items-center gap-1.5 font-semibold text-left hover:underline cursor-pointer"
                   >
-                    {showAzureGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    {showAzureGuide ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
                     <span>Comment créer l&apos;application Azure Microsoft Entra ID ?</span>
                   </button>
-
                   {showAzureGuide && (
-                    <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200 dark:border-slate-700">
+                    <ol className="mt-2.5 list-decimal list-inside space-y-1.5 text-sky-900/90 dark:text-sky-200/90 leading-relaxed">
                       <li>
                         Ouvrez le portail Microsoft Azure (<code className="font-mono">portal.azure.com</code>) → <strong>Microsoft Entra ID</strong> → <strong>Inscriptions d&apos;applications</strong> → <strong>Nouvelle inscription</strong>.
                       </li>
