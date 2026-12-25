@@ -128,12 +128,12 @@ const TRIGGER_OPTIONS: Array<{
   {
     id: 'holiday',
     label: 'Congés / Jours fériés',
-    desc: 'Événements [Congés], [Férié] ou fermetures (coupé dès la fin de la veille de reprise)',
+    desc: 'Événements [Congés], [Férié] ou fermetures',
   },
   {
     id: 'day_off',
     label: 'Jours off',
-    desc: 'Jours de semaine non travaillés (coupé dès la fin de la veille de reprise)',
+    desc: 'Jours de semaine non travaillés',
   },
   {
     id: 'off_hours',
@@ -2148,12 +2148,12 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                       {
                         id: 'fixed_time' as OutlookEveCutoffMode,
                         label: 'Heure fixe la veille',
-                        hint: 'Choix HH:MM',
+                        hint: 'Format HH:MM',
                       },
                       {
                         id: 'until_return' as OutlookEveCutoffMode,
                         label: 'Jusqu’à la reprise',
-                        hint: 'Sans coupure veille',
+                        hint: 'Sans coupure la veille',
                       },
                     ].map(modeOpt => {
                       const active = normalizeEveCutoffMode(config.eveCutoffMode) === modeOpt.id;
@@ -2477,7 +2477,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                 data-testid="preview-sync-status"
                 className="text-[11px] text-slate-400 dark:text-slate-500"
               >
-                {saving ? 'Mise à jour de l’aperçu...' : 'Aperçu synchronisé en direct.'}
+                {saving ? 'Mise à jour de l’aperçu...' : 'Aperçu synchronisé'}
               </span>
               <button
                 type="button"
