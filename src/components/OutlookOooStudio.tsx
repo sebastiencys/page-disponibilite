@@ -27,6 +27,7 @@ import {
   Download,
   Code2,
   Eye,
+  X,
 } from 'lucide-react';
 import type { UserProfile } from '../lib/availability.ts';
 import {
@@ -38,6 +39,7 @@ import {
   sanitizeOutlookEmailHtml,
   appendHtmlSignatureToTemplate,
   formatReplyMessageHtml,
+  buildOutlookOooRssXml,
   normalizeEveCutoffMode,
   normalizeEveCutoffTime,
   type OutlookOooConfig,
@@ -165,7 +167,6 @@ const DELIVERY_MODES: Array<{
     id: 'powerautomate',
     title: 'Power Automate',
     subtitle: 'Microsoft 365 (RSS gratuit ou HTTP)',
-    badge: 'Gratuit via RSS',
   },
   {
     id: 'graph',
@@ -287,6 +288,13 @@ function buildConfigSignature(cfg: OutlookOooConfig, rawTestTime: string): strin
   });
 }
 
+function formatDateTimeLocal(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
 export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   profile,
   timezone,
@@ -305,6 +313,35 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   const [config, setConfig] = useState<OutlookOooConfig>(DEFAULT_OUTLOOK_OOO_CONFIG);
   const [serverConfig, setServerConfig] = useState<OutlookOooConfig | null>(null);
   const [activeTemplateTab, setActiveTemplateTab] = useState<'default' | OutlookOooTrigger>('default');
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const previewCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previewPrevFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!showPreviewModal) return;
+    previewPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = window.setTimeout(() => {
+      previewCloseButtonRef.current?.focus();
+    }, 0);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowPreviewModal(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+      previewPrevFocusRef.current?.focus();
+    };
+  }, [showPreviewModal]);
   const [connection, setConnection] = useState<OutlookConnectionState>({
     oauthAppConfigured: false,
     connected: false,
@@ -357,12 +394,17 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   const [mailboxSetting, setMailboxSetting] = useState<GraphAutomaticRepliesSetting | null>(null);
   const [mailboxError, setMailboxError] = useState<string | null>(null);
 
-  const [testTimeInput, setTestTimeInput] = useState<string>('');
+  const [testTimeInput, setTestTimeInput] = useState<string>(() =>
+    formatDateTimeLocal(new Date())
+  );
+  const [isCustomTestTime, setIsCustomTestTime] = useState<boolean>(false);
   const [showInternalEditor, setShowInternalEditor] = useState(false);
   const [showAzureGuide, setShowAzureGuide] = useState(false);
-  const [showRssGuide, setShowRssGuide] = useState(true);
+  const [powerAutomateMethod, setPowerAutomateMethod] = useState<'rss' | 'http'>('rss');
+  const [showRssGuide, setShowRssGuide] = useState(false);
   const [showRssRawXml, setShowRssRawXml] = useState(false);
   const [showPowerAutomateGuide, setShowPowerAutomateGuide] = useState(false);
+  const [showImapGuide, setShowImapGuide] = useState(false);
   const [showPaRawJson, setShowPaRawJson] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [envExport, setEnvExport] = useState<string>('');
@@ -374,10 +416,13 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   const [previewViewMode, setPreviewViewMode] = useState<'visual' | 'html'>('visual');
   const popupTimerRef = useRef<number | null>(null);
   const testTimeRef = useRef<string>('');
+  const isCustomTestTimeRef = useRef<boolean>(false);
   const lastSyncedSignatureRef = useRef<string>('');
   const previewReqIdRef = useRef<number>(0);
 
   testTimeRef.current = testTimeInput;
+  isCustomTestTimeRef.current = isCustomTestTime;
+  const effectiveTestTime = isCustomTestTime ? testTimeInput : '';
 
   const authHeaders = useCallback(
     (extra: Record<string, string> = {}): Record<string, string> => ({
@@ -396,7 +441,8 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   const fetchStatusAndPreview = useCallback(
     async (opts?: { fetchMailbox?: boolean; customTestTime?: string }) => {
       try {
-        const effectiveTime = opts?.customTestTime ?? testTimeRef.current;
+        const effectiveTime =
+          opts?.customTestTime ?? (isCustomTestTimeRef.current ? testTimeRef.current : '');
         const params = new URLSearchParams();
         if (opts?.fetchMailbox) params.set('fetchMailbox', '1');
         const iso = toTestTimeIso(effectiveTime);
@@ -436,6 +482,16 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   useEffect(() => {
     void fetchStatusAndPreview({ fetchMailbox: false });
   }, [fetchStatusAndPreview]);
+
+  // Keep default simulator input synced with the current minute when not manually overridden
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (isCustomTestTimeRef.current) return;
+      const nowStr = formatDateTimeLocal(new Date());
+      setTestTimeInput(prev => (prev === nowStr || prev === '' ? prev : nowStr));
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Listen for OAuth popup completion via window.postMessage
   useEffect(() => {
@@ -549,7 +605,8 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
       if (isSyncAction || action === 'save_config') setSuccessMsg(null);
 
       try {
-        const effectiveTestTime = customTestTime ?? testTimeRef.current;
+        const effectiveTime =
+          customTestTime ?? (isCustomTestTimeRef.current ? testTimeRef.current : '');
         const res = await fetch('/api/outlook-ooo', {
           method: 'POST',
           headers: authHeaders({
@@ -559,7 +616,7 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
           body: JSON.stringify({
             action,
             config: nextConfig,
-            testTime: toTestTimeIso(effectiveTestTime),
+            testTime: toTestTimeIso(effectiveTime),
             force: action === 'sync',
           }),
         });
@@ -576,13 +633,19 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
         // CRITICAL: Never replace `config` state after `preview` — doing so creates a new object
         // reference that re-triggers the debounced preview effect in an endless loop.
         if (!isPreview && data.config) {
-          lastSyncedSignatureRef.current = buildConfigSignature(data.config, effectiveTestTime);
+          lastSyncedSignatureRef.current = buildConfigSignature(data.config, effectiveTime);
           setConfig(data.config);
         }
         if (data.connection) setConnection(data.connection);
         if (data.imapConnection) setImapConnection(data.imapConnection);
         if (data.preview) setPreview(data.preview);
-        if (data.powerAutomatePayload) setPowerAutomatePayload(data.powerAutomatePayload);
+        if (data.powerAutomatePayload) {
+          setPowerAutomatePayload(data.powerAutomatePayload);
+          if (isPreview) {
+            setRssTestResult(null);
+            setPaLiveResult(null);
+          }
+        }
         if (data.availability) setAvailabilityStatus(data.availability);
         if (data.syncResult?.currentMailboxSetting) {
           setMailboxSetting(data.syncResult.currentMailboxSetting);
@@ -642,15 +705,15 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
 
   useEffect(() => {
     if (loading) return;
-    const sig = buildConfigSignature(config, testTimeInput);
+    const sig = buildConfigSignature(config, effectiveTestTime);
     if (sig === lastSyncedSignatureRef.current) return;
 
     const timer = window.setTimeout(() => {
       lastSyncedSignatureRef.current = sig;
-      void postOutlookAction('preview', config, testTimeInput);
+      void postOutlookAction('preview', config, effectiveTestTime);
     }, 320);
     return () => window.clearTimeout(timer);
-  }, [config, testTimeInput, loading, postOutlookAction]);
+  }, [config, effectiveTestTime, loading, postOutlookAction]);
 
   const handleTestImapConnection = async () => {
     setTestingImap(true);
@@ -702,11 +765,11 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
         body: JSON.stringify({
           action: 'preview',
           config,
-          testTime: toTestTimeIso(testTimeInput),
+          testTime: toTestTimeIso(effectiveTestTime),
         }),
       });
       const params = new URLSearchParams({ cached: '1' });
-      const iso = toTestTimeIso(testTimeInput);
+      const iso = toTestTimeIso(effectiveTestTime);
       if (iso) params.set('testTime', iso);
       const res = await fetch(`/api/outlook-ooo/evaluate?${params.toString()}`, {
         headers: authHeaders({
@@ -739,11 +802,11 @@ export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
         body: JSON.stringify({
           action: 'preview',
           config,
-          testTime: toTestTimeIso(testTimeInput),
+          testTime: toTestTimeIso(effectiveTestTime),
         }),
       });
       const params = new URLSearchParams({ cached: '1' });
-      const iso = toTestTimeIso(testTimeInput);
+      const iso = toTestTimeIso(effectiveTestTime);
       if (iso) params.set('testTime', iso);
       const res = await fetch(`/api/outlook-ooo/feed.xml?${params.toString()}`, {
         headers: authHeaders({
@@ -1113,113 +1176,216 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
             {/* MODE A: Power Automate */}
             {config.deliveryMode === 'powerautomate' && (
               <div className="space-y-4 pt-1">
-                {/* FREE Option: Standard RSS connector + Graph me/mailboxSettings */}
-                <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-950 dark:text-emerald-100">
-                      <Rss className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                      <span>Option gratuite : Flux RSS + réponses automatiques Outlook natives</span>
-                    </div>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
-                      Sans Premium · Sans Entra ID
-                    </span>
+                {/* Sub-mode selector: choose RSS (free) or HTTP JSON (Premium) first */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Choisissez la méthode Power Automate :
                   </div>
-                  <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
-                    Utilise le connecteur gratuit <strong>RSS</strong> de Power Automate (pour lire votre statut) et l&apos;action gratuite <strong>Office 365 Outlook → Envoyer une requête HTTP</strong> (<code className="font-mono">me/mailboxSettings</code>) pour activer ou couper votre <strong>vrai répondeur automatique Outlook</strong>.
-                  </p>
-
-                  {!rssFeed.configured && (
-                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-[11px] text-amber-900 dark:text-amber-200">
-                      Définissez <code className="font-mono font-semibold">CRON_SECRET</code> (ou <code className="font-mono font-semibold">OUTLOOK_RSS_TOKEN</code>) dans votre <code className="font-mono">.env</code> / Vercel puis redéployez pour générer votre URL secrète.
-                    </div>
-                  )}
-
-                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900/80 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        URL du flux RSS secret (lecture seule)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy('rssUrl', rssFeedUrl)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                      >
-                        {copiedKey === 'rssUrl' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedKey === 'rssUrl' ? 'Copié' : 'Copier'}</span>
-                      </button>
-                    </div>
-                    <code className="block text-xs font-mono text-slate-800 dark:text-slate-200 break-all select-all">
-                      {rssFeedUrl}
-                    </code>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>
-                        Jeton en lecture seule dérivé côté serveur (votre <code className="font-mono">CRON_SECRET</code> brut n&apos;apparaît jamais dans l&apos;URL).
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleTestRssFeed}
-                        disabled={testingRss}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 transition-colors cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${testingRss ? 'animate-spin' : ''}`} />
-                        <span>{testingRss ? 'Test...' : 'Tester le flux RSS'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {rssTestResult && (
-                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                          Flux RSS valide
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowRssRawXml(v => !v)}
-                          className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                        >
-                          {showRssRawXml ? 'Masquer XML brut' : 'Voir XML brut'}
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px]">
-                        <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
-                          <span className="text-slate-400">Titre :</span>{' '}
-                          <code className={`font-mono font-bold ${rssTestResult.title === 'OOO_ON' ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                            {rssTestResult.title}
-                          </code>
-                        </div>
-                        <div className="sm:col-span-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 truncate">
-                          <span className="text-slate-400">Résumé :</span>{' '}
-                          <span className="text-slate-700 dark:text-slate-300 font-mono">
-                            {rssTestResult.description}
-                          </span>
-                        </div>
-                      </div>
-                      {showRssRawXml && (
-                        <pre className="p-2.5 rounded-lg bg-slate-950 text-slate-100 text-[10px] font-mono overflow-x-auto max-h-56">
-                          {rssTestResult.rawXml}
-                        </pre>
-                      )}
-                      {rssTestResult.title === 'OOO_OFF' && (
-                        <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-lg px-2.5 py-1.5 leading-snug">
-                          <strong>Pourquoi OOO_OFF ?</strong> Vérifiez que le déclencheur correspondant à votre statut actuel (ex. <em>Hors horaires de travail</em>) est coché. Sur <strong>Vercel</strong>, ce flux lit vos variables d&apos;environnement (<code className="font-mono">OUTLOOK_OOO_ENABLED=&quot;true&quot;</code>, <code className="font-mono">OUTLOOK_OOO_TRIGGERS</code>) : cliquez sur <em>Exporter .env</em> ci-dessous puis redéployez.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="pt-1 border-t border-emerald-200/70 dark:border-emerald-800/60">
+                  <div
+                    role="radiogroup"
+                    aria-label="Méthode Power Automate"
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+                  >
                     <button
                       type="button"
-                      onClick={() => setShowRssGuide(v => !v)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200 hover:underline cursor-pointer"
+                      role="radio"
+                      aria-checked={powerAutomateMethod === 'rss'}
+                      onClick={() => setPowerAutomateMethod('rss')}
+                      className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer flex flex-col gap-0.5 ${
+                        powerAutomateMethod === 'rss'
+                          ? 'bg-indigo-50/90 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-600 ring-1 ring-indigo-400/50'
+                          : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
                     >
-                      {showRssGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                      <span>Tutoriel Power Automate gratuit (4 étapes)</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                          <Rss
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              powerAutomateMethod === 'rss'
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : 'text-slate-500'
+                            }`}
+                          />
+                          <span>Flux RSS</span>
+                        </span>
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300">
+                          Gratuit
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+                        Active/désactive le Répondeur Outlook
+                      </span>
                     </button>
-                    {showRssGuide && (
-                      <ol className="mt-2.5 list-decimal list-inside space-y-2.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={powerAutomateMethod === 'http'}
+                      onClick={() => setPowerAutomateMethod('http')}
+                      className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer flex flex-col gap-0.5 ${
+                        powerAutomateMethod === 'http'
+                          ? 'bg-indigo-50/90 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-600 ring-1 ring-indigo-400/50'
+                          : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                          <Code2
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              powerAutomateMethod === 'http'
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : 'text-slate-500'
+                            }`}
+                          />
+                          <span>API JSON (HTTP)</span>
+                        </span>
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300">
+                          Premium
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+                        Réponse instantanée à chaque e-mail
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* FREE Option: Standard RSS connector + Graph me/mailboxSettings */}
+                {powerAutomateMethod === 'rss' && (
+                  <>
+                    <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-700/80 text-xs text-slate-700 dark:text-slate-300 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          Flux RSS + réponses automatiques Outlook natives
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        Utilise le connecteur gratuit <strong>RSS</strong> de Power Automate (pour lire votre statut) et l&apos;action <strong>Office 365 Outlook → Envoyer une requête HTTP</strong> (<code className="font-mono">me/mailboxSettings</code>) pour activer ou couper votre <strong>vrai répondeur automatique Outlook</strong>.
+                      </p>
+
+                      {!rssFeed.configured && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-[11px] text-amber-900 dark:text-amber-200">
+                          Définissez <code className="font-mono font-semibold">CRON_SECRET</code> (ou <code className="font-mono font-semibold">OUTLOOK_RSS_TOKEN</code>) dans votre <code className="font-mono">.env</code> / Vercel puis redéployez pour générer votre URL secrète.
+                        </div>
+                      )}
+
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            URL du flux RSS secret (lecture seule)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy('rssUrl', rssFeedUrl)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                          >
+                            {copiedKey === 'rssUrl' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedKey === 'rssUrl' ? 'Copié' : 'Copier'}</span>
+                          </button>
+                        </div>
+                        <code className="block text-[11px] font-mono text-slate-800 dark:text-slate-200 break-all select-all">
+                          {rssFeedUrl}
+                        </code>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>
+                            Jeton en lecture seule dérivé côté serveur (votre <code className="font-mono">CRON_SECRET</code> brut n&apos;apparaît jamais dans l&apos;URL).
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleTestRssFeed}
+                            disabled={testingRss}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 transition-colors cursor-pointer"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${testingRss ? 'animate-spin' : ''}`} />
+                            <span>{testingRss ? 'Test...' : 'Tester le flux RSS'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live / Current RSS Preview (immediate parity with HTTP JSON preview) */}
+                    {(() => {
+                      const rssSample = rssTestResult
+                        ? { ...rssTestResult, isVerified: true }
+                        : powerAutomatePayload
+                        ? {
+                            title: powerAutomatePayload.active ? 'OOO_ON' : 'OOO_OFF',
+                            description: powerAutomatePayload.active
+                              ? powerAutomatePayload.replyHtml || powerAutomatePayload.replyText
+                              : config.lang === 'en'
+                              ? `Auto-reply inactive (${powerAutomatePayload.statusTitle || 'Open'})`
+                              : `Répondeur inactif (${powerAutomatePayload.statusTitle || 'En ligne'})`,
+                            rawXml: buildOutlookOooRssXml({
+                              active: powerAutomatePayload.active,
+                              externalAudience: powerAutomatePayload.externalAudience,
+                              replyText: powerAutomatePayload.replyText,
+                              replyHtml: powerAutomatePayload.replyHtml,
+                              replySubject: powerAutomatePayload.replySubject,
+                              statusTitle: powerAutomatePayload.statusTitle,
+                              evaluatedAt: powerAutomatePayload.evaluatedAt,
+                              lang: config.lang === 'en' ? 'en' : 'fr',
+                            }),
+                            isVerified: false,
+                          }
+                        : null;
+                      if (!rssSample) return null;
+                      return (
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                              {rssSample.isVerified
+                                ? 'Aperçu des champs RSS retournés (vérifié en direct)'
+                                : 'Aperçu des champs RSS retournés'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowRssRawXml(v => !v)}
+                              className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                            >
+                              {showRssRawXml ? 'Masquer XML brut' : 'Voir XML brut'}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px]">
+                            <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                              <span className="text-slate-400">title :</span>{' '}
+                              <code className={`font-mono font-bold ${rssSample.title === 'OOO_ON' ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                {rssSample.title}
+                              </code>
+                            </div>
+                            <div className="sm:col-span-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 truncate">
+                              <span className="text-slate-400">description :</span>{' '}
+                              <span className="text-slate-700 dark:text-slate-300 font-mono">
+                                {rssSample.description}
+                              </span>
+                            </div>
+                          </div>
+                          {showRssRawXml && (
+                            <pre className="p-2.5 rounded-lg bg-slate-950 text-slate-100 text-[10px] font-mono overflow-x-auto max-h-56">
+                              {rssSample.rawXml}
+                            </pre>
+                          )}
+                          {rssSample.title === 'OOO_OFF' && (
+                            <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-lg px-2.5 py-1.5 leading-snug">
+                              <strong>Pourquoi OOO_OFF ?</strong> Vérifiez que le déclencheur correspondant à votre statut actuel (ex. <em>Hors horaires de travail</em>) est coché. Sur <strong>Vercel</strong>, ce flux lit vos variables d&apos;environnement (<code className="font-mono">OUTLOOK_OOO_ENABLED=&quot;true&quot;</code>, <code className="font-mono">OUTLOOK_OOO_TRIGGERS</code>) : cliquez sur <em>Exporter .env</em> ci-dessous puis redéployez.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Collapsible RSS Step-by-Step Guide */}
+                    <div className="border-t border-slate-100 dark:border-slate-800 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowRssGuide(v => !v)}
+                        aria-expanded={showRssGuide}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                      >
+                        {showRssGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        <span>Tutoriel Power Automate gratuit (4 étapes)</span>
+                      </button>
+                      {showRssGuide && (
+                        <ol className="mt-2.5 list-decimal list-inside space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                         <li>
                           <strong>Déclencheur :</strong> dans <strong>make.powerautomate.com</strong>, créez un <strong>Flux cloud planifié</strong> (ex. toutes les <strong>15 minutes</strong>).
                         </li>
@@ -1311,14 +1477,17 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                         </li>
                       </ol>
                     )}
-                  </div>
-                </div>
+                    </div>
+                  </>
+                )}
 
                 {/* Secondary Option: Direct JSON API (requires Power Automate Premium HTTP action) */}
-                <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-700/80 text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                {powerAutomateMethod === 'http' && (
+                <>
+                <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-700/80 text-xs text-slate-700 dark:text-slate-300 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      Alternative directe : API JSON (action HTTP)
+                      API JSON (action HTTP)
                     </span>
                     <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300">
                       Premium requis
@@ -1367,7 +1536,9 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                        Aperçu des champs JSON retournés
+                        {paLiveResult
+                          ? 'Aperçu des champs JSON retournés (vérifié en direct)'
+                          : 'Aperçu des champs JSON retournés'}
                       </span>
                       <button
                         type="button"
@@ -1415,6 +1586,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                   <button
                     type="button"
                     onClick={() => setShowPowerAutomateGuide(v => !v)}
+                    aria-expanded={showPowerAutomateGuide}
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
                   >
                     {showPowerAutomateGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -1493,6 +1665,8 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     </div>
                   )}
                 </div>
+                </>
+                )}
               </div>
             )}
 
@@ -1507,8 +1681,13 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     <button
                       type="button"
                       onClick={handleConnectOutlook}
-                      disabled={connecting}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 transition-colors cursor-pointer shadow-xs"
+                      disabled={connecting || !connection.oauthAppConfigured}
+                      title={
+                        !connection.oauthAppConfigured
+                          ? 'Configurez OUTLOOK_CLIENT_ID (et OUTLOOK_CLIENT_SECRET) côté serveur pour activer la connexion OAuth.'
+                          : undefined
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-indigo-600 transition-colors cursor-pointer shadow-xs"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>
@@ -1619,7 +1798,12 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     type="button"
                     onClick={handleTestImapConnection}
                     disabled={testingImap || !imapConnection.configured}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition-colors cursor-pointer shadow-xs"
+                    title={
+                      !imapConnection.configured
+                        ? 'Configurez les variables MAIL_IMAP_* / MAIL_SMTP_* / MAIL_USER / MAIL_PASS côté serveur pour activer ce test.'
+                        : undefined
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-indigo-600 transition-colors cursor-pointer shadow-xs"
                   >
                     <Server className="w-3.5 h-3.5" />
                     <span>{testingImap ? 'Test en cours...' : 'Tester la connexion IMAP/SMTP'}</span>
@@ -1690,19 +1874,33 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                 </div>
 
                 {/* Concise 3-step IMAP/SMTP setup checklist */}
-                <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 text-xs text-sky-950 dark:text-sky-100 space-y-2">
-                  <div className="font-semibold">Mise en place rapide (3 étapes) :</div>
-                  <ol className="list-decimal list-inside space-y-1.5 text-sky-900/90 dark:text-sky-200/90 leading-relaxed">
-                    <li>
-                      Ajoutez les variables <code className="font-mono">MAIL_*</code> ci-dessus + <code className="font-mono">OUTLOOK_OOO_MODE=&quot;imap&quot;</code> + <code className="font-mono">CRON_SECRET</code> dans votre <code className="font-mono">.env</code> ou Vercel (<em>redéployez</em> ensuite). Si la double authentification (MFA) est active, utilisez un <strong>mot de passe d&apos;application</strong>.
-                    </li>
-                    <li>
-                      Cliquez sur <strong>« Tester la connexion IMAP/SMTP »</strong> ci-dessus pour confirmer que votre serveur mail accepte l&apos;authentification.
-                    </li>
-                    <li>
-                      Programmez un appel gratuit (ex. <strong>cron-job.org</strong> toutes les 5 à 10 min) sur <code className="font-mono break-all">GET {cronSyncUrl}?mode=imap</code> avec l&apos;en-tête <code className="font-mono">Authorization: Bearer &lt;CRON_SECRET&gt;</code>.
-                    </li>
-                  </ol>
+                <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 text-xs text-sky-950 dark:text-sky-100">
+                  <button
+                    type="button"
+                    onClick={() => setShowImapGuide(v => !v)}
+                    aria-expanded={showImapGuide}
+                    className="w-full flex items-center gap-1.5 font-semibold text-left hover:underline cursor-pointer"
+                  >
+                    {showImapGuide ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>Mise en place rapide (3 étapes)</span>
+                  </button>
+                  {showImapGuide && (
+                    <ol className="mt-2.5 list-decimal list-inside space-y-1.5 text-sky-900/90 dark:text-sky-200/90 leading-relaxed">
+                      <li>
+                        Ajoutez les variables <code className="font-mono">MAIL_*</code> ci-dessus + <code className="font-mono">OUTLOOK_OOO_MODE=&quot;imap&quot;</code> + <code className="font-mono">CRON_SECRET</code> dans votre <code className="font-mono">.env</code> ou Vercel (<em>redéployez</em> ensuite). Si la double authentification (MFA) est active, utilisez un <strong>mot de passe d&apos;application</strong>.
+                      </li>
+                      <li>
+                        Cliquez sur <strong>« Tester la connexion IMAP/SMTP »</strong> ci-dessus pour confirmer que votre serveur mail accepte l&apos;authentification.
+                      </li>
+                      <li>
+                        Programmez un appel gratuit (ex. <strong>cron-job.org</strong> toutes les 5 à 10 min) sur <code className="font-mono break-all">GET {cronSyncUrl}?mode=imap</code> avec l&apos;en-tête <code className="font-mono">Authorization: Bearer &lt;CRON_SECRET&gt;</code>.
+                      </li>
+                    </ol>
+                  )}
                 </div>
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
                   <strong>Note Microsoft 365 / Outlook.com :</strong> si le test renvoie <code className="font-mono">Login is disabled</code>, cela signifie que votre serveur bloque définitivement la connexion IMAP par mot de passe (Basic Auth / <code className="font-mono">LOGINDISABLED</code>). Ce mode fonctionne alors uniquement avec un fournisseur mail autorisant IMAP + mot de passe d&apos;application (ex. Gmail, OVH, Infomaniak).
@@ -2262,10 +2460,13 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                 <CalendarClock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                 3. Aperçu &amp; Synchronisation
               </h2>
-              {testTimeInput && (
+              {isCustomTestTime && (
                 <button
                   type="button"
-                  onClick={() => setTestTimeInput('')}
+                  onClick={() => {
+                    setTestTimeInput(formatDateTimeLocal(new Date()));
+                    setIsCustomTestTime(false);
+                  }}
                   className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                 >
                   Revenir à maintenant
@@ -2273,7 +2474,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
               )}
             </div>
 
-            {/* Simulator timestamp picker + quick presets */}
+            {/* Simulator timestamp picker */}
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label
@@ -2283,7 +2484,7 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                   <Clock className="w-3.5 h-3.5 text-slate-400" />
                   Simulateur de date / heure :
                 </label>
-                {testTimeInput && (
+                {isCustomTestTime && (
                   <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
                     Simulation active
                   </span>
@@ -2293,7 +2494,17 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                 id="outlook-test-time"
                 type="datetime-local"
                 value={testTimeInput}
-                onChange={e => setTestTimeInput(e.target.value)}
+                onChange={e => {
+                  const nextVal = e.target.value;
+                  setTestTimeInput(nextVal);
+                  setIsCustomTestTime(Boolean(nextVal.trim()));
+                }}
+                onBlur={() => {
+                  if (!testTimeInput.trim()) {
+                    setTestTimeInput(formatDateTimeLocal(new Date()));
+                    setIsCustomTestTime(false);
+                  }
+                }}
                 className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -2345,13 +2556,14 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
               </div>
             )}
 
-            <a
-              href="#outlook-full-preview"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+            <button
+              type="button"
+              onClick={() => setShowPreviewModal(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" />
-              <span>Voir le rendu HTML pleine largeur ci-dessous</span>
-            </a>
+              <span>Voir le rendu HTML</span>
+            </button>
 
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row gap-2.5">
@@ -2486,105 +2698,138 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
         </div>
       </div>
 
-      {/* Full-Width Rendered Email Preview Card */}
-      <section
-        id="outlook-full-preview"
-        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden"
-      >
-        {(() => {
-          const previewHtml =
-            preview?.renderedHtml ||
-            (preview?.renderedText ? formatReplyMessageHtml(preview.renderedText) : '');
-          const hasRichHtml = Boolean(preview?.isHtml || isHtmlOutlookTemplate(config.template));
-          return (
-            <>
-              <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Eye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    Rendu du message envoyé (aperçu pleine largeur)
-                  </h2>
-                  <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-600 overflow-hidden text-xs font-medium">
+      {/* Full-Width Rendered Email Preview Modal */}
+      {showPreviewModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          onClick={() => setShowPreviewModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="outlook-preview-modal-title"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+          >
+            {(() => {
+              const previewHtml =
+                preview?.renderedHtml ||
+                (preview?.renderedText ? formatReplyMessageHtml(preview.renderedText) : '');
+              const hasRichHtml = Boolean(preview?.isHtml || isHtmlOutlookTemplate(config.template));
+              return (
+                <>
+                  <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h2
+                        id="outlook-preview-modal-title"
+                        className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2"
+                      >
+                        <Eye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                        Rendu du message envoyé
+                      </h2>
+                      <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-600 overflow-hidden text-xs font-medium">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewViewMode('visual')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 cursor-pointer ${
+                            previewViewMode === 'visual'
+                              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Aperçu visuel</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewViewMode('html')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 cursor-pointer ${
+                            previewViewMode === 'html'
+                              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                          }`}
+                        >
+                          <Code2 className="w-3 h-3" />
+                          <span>Code HTML</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          preview &&
+                          handleCopy(
+                            'preview',
+                            previewViewMode === 'html' ? previewHtml : preview.renderedText
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        {copiedKey === 'preview' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>
+                          {copiedKey === 'preview'
+                            ? 'Copié'
+                            : previewViewMode === 'html'
+                            ? 'Copier HTML'
+                            : 'Copier le texte'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          previewHtml && handleDownloadHtmlFile('repondeur-outlook.html', previewHtml)
+                        }
+                        className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                        title="Télécharger le HTML final avec balises résolues"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Télécharger .html</span>
+                      </button>
+                      <button
+                        ref={previewCloseButtonRef}
+                        type="button"
+                        onClick={() => setShowPreviewModal(false)}
+                        aria-label="Fermer l'aperçu HTML"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-auto min-h-0">
+                    {previewViewMode === 'html' ? (
+                      <pre className="p-4 bg-slate-950 text-slate-100 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all leading-relaxed min-h-[260px]">
+                        {previewHtml || 'Chargement du HTML...'}
+                      </pre>
+                    ) : hasRichHtml && previewHtml ? (
+                      <iframe
+                        sandbox=""
+                        title="Aperçu HTML du message"
+                        srcDoc={previewHtml}
+                        className="w-full min-h-[420px] bg-white border-0 block"
+                      />
+                    ) : (
+                      <div className="p-6 bg-white dark:bg-slate-950 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[220px]">
+                        {preview?.renderedText || 'Chargement de l’aperçu...'}
+                      </div>
+                    )}
+                  </div>
+                  <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-700 flex justify-end shrink-0">
                     <button
                       type="button"
-                      onClick={() => setPreviewViewMode('visual')}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 cursor-pointer ${
-                        previewViewMode === 'visual'
-                          ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
-                          : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
-                      }`}
+                      onClick={() => setShowPreviewModal(false)}
+                      className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-indigo-600 hover:bg-indigo-600 dark:hover:bg-indigo-500 text-white transition-colors cursor-pointer"
                     >
-                      <Eye className="w-3 h-3" />
-                      <span>Aperçu visuel</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewViewMode('html')}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 cursor-pointer ${
-                        previewViewMode === 'html'
-                          ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400'
-                          : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700'
-                      }`}
-                    >
-                      <Code2 className="w-3 h-3" />
-                      <span>Code HTML</span>
+                      Fermer
                     </button>
                   </div>
-                </div>
-                <div className="flex items-center gap-3 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      preview &&
-                      handleCopy(
-                        'preview',
-                        previewViewMode === 'html' ? previewHtml : preview.renderedText
-                      )
-                    }
-                    className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                  >
-                    {copiedKey === 'preview' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>
-                      {copiedKey === 'preview'
-                        ? 'Copié'
-                        : previewViewMode === 'html'
-                        ? 'Copier HTML'
-                        : 'Copier le texte'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      previewHtml && handleDownloadHtmlFile('repondeur-outlook.html', previewHtml)
-                    }
-                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
-                    title="Télécharger le HTML final avec balises résolues"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Télécharger .html</span>
-                  </button>
-                </div>
-              </div>
-              {previewViewMode === 'html' ? (
-                <pre className="p-4 bg-slate-950 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-[420px] whitespace-pre-wrap break-all leading-relaxed">
-                  {previewHtml || 'Chargement du HTML...'}
-                </pre>
-              ) : hasRichHtml && previewHtml ? (
-                <iframe
-                  sandbox=""
-                  title="Aperçu HTML pleine largeur du message"
-                  srcDoc={previewHtml}
-                  className="w-full min-h-[340px] bg-white border-0"
-                />
-              ) : (
-                <div className="p-6 bg-white dark:bg-slate-950 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed min-h-[180px]">
-                  {preview?.renderedText || 'Chargement de l’aperçu...'}
-                </div>
-              )}
-            </>
-          );
-        })()}
-      </section>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
