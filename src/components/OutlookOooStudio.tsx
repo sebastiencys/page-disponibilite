@@ -295,6 +295,35 @@ function formatDateTimeLocal(date: Date): string {
   )}:${pad(date.getMinutes())}`;
 }
 
+function formatGraphDateTimeInTimezone(
+  rawDateTime: string,
+  sourceTimeZone: string | undefined,
+  targetTimeZone: string
+): string {
+  const trimmed = rawDateTime.trim();
+  if (!trimmed) return rawDateTime;
+  const isUtc = !sourceTimeZone || sourceTimeZone.toUpperCase() === 'UTC';
+  const hasOffset = /[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed);
+  const parsed = new Date(isUtc && !hasOffset ? `${trimmed}Z` : trimmed);
+  if (Number.isNaN(parsed.getTime())) return rawDateTime;
+  try {
+    const parts = new Intl.DateTimeFormat('fr-FR', {
+      timeZone: targetTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(parsed);
+    const get = (type: string) => parts.find(p => p.type === type)?.value || '';
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return `${get('day')}/${get('month')}/${get('year')} à ${hour}:${get('minute')}`;
+  } catch {
+    return `${rawDateTime} ${sourceTimeZone || 'UTC'}`;
+  }
+}
+
 export const OutlookOooStudio: React.FC<OutlookOooStudioProps> = ({
   profile,
   timezone,
@@ -2541,8 +2570,15 @@ MAIL_PASS="votre-mot-de-passe-ou-mot-de-passe-application"`;
                     {preview.payload.scheduledEndDateTime?.dateTime && (
                       <>
                         {' '}· Reprise :{' '}
-                        <code className="font-mono">
-                          {preview.payload.scheduledEndDateTime.dateTime} UTC
+                        <code
+                          className="font-mono"
+                          title={`${preview.payload.scheduledEndDateTime.dateTime} ${preview.payload.scheduledEndDateTime.timeZone || 'UTC'} · ${timezone}`}
+                        >
+                          {formatGraphDateTimeInTimezone(
+                            preview.payload.scheduledEndDateTime.dateTime,
+                            preview.payload.scheduledEndDateTime.timeZone,
+                            timezone
+                          )}
                         </code>
                       </>
                     )}
